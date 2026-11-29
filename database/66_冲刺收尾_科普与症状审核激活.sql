@@ -36,6 +36,10 @@ BEGIN;
             RAISE EXCEPTION 'D2：审核前先执行 65 号脚本，确认 7 条映射齐全';
         END IF;
     END $$;
+
+    INSERT INTO audit.schema_migration (migration_id, description, applied_by)
+    VALUES ('sprint-closeout-d2-nutrient-tips', '审核激活 7 条关键微量营养素科普', btrim(:'reviewer'))
+    ON CONFLICT (migration_id) DO NOTHING;
 \else
     DO $$
     DECLARE
