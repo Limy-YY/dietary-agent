@@ -167,6 +167,9 @@ async def _stream(req: AgentChatRequest):
         "finish_reason": "stop",
         # B1：快捷追问随 done 下发，后端透传、前端渲染成气泡下方 chip
         "suggestions": result.get("suggestions") or [],
+        # A10 结构化引用 / A12 结构化分节：塞进 done 现有字段透传，不新增 artifact 类型
+        "sources": result.get("sources") or [],
+        "sections": result.get("sections") or [],
     })
 
 
