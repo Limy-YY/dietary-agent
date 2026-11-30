@@ -338,6 +338,26 @@ def stream_reply(narration: dict) -> "Iterator[str]":
         yield fallback
 
 
+def _llm_json(system: str, prompt: str, fallback: dict) -> dict:
+    """JSON 模式非流式调用：返回解析后的 dict；无 LLM / 失败时回退 fallback（A12 结构化分节用）。"""
+    client = _llm()
+    if client is None:
+        return fallback
+    try:
+        resp = client.chat.completions.create(
+            model=config.DEEPSEEK_MODEL,
+            messages=[{"role": "system", "content": system},
+                      {"role": "user", "content": prompt}],
+            response_format={"type": "json_object"},
+            temperature=0.4,
+        )
+        raw = resp.choices[0].message.content
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else fallback
+    except Exception:
+        return fallback
+
+
 # ---------------------------------------------------------------- 档案
 
 def _load_profile(user_id: str) -> dict | None:
@@ -488,10 +508,10 @@ def _source_footer() -> str:
     return f"\n\n> 📚 数值口径来源：{names}"
 
 
-def _rag_material(items: list[dict], *, limit: int = 5) -> tuple[str, str]:
-    """为真实检索结果分配引用编号，并由程序组装来源列表。"""
+def _rag_material(items: list[dict], *, limit: int = 5) -> tuple[str, list[dict]]:
+    """为真实检索结果分配引用编号：material 给 LLM 用，sources 结构化透传前端（A10）。"""
     records: list[str] = []
-    sources: list[str] = []
+    sources: list[dict] = []
     for index, item in enumerate((items or [])[:limit], 1):
         title = str(item.get("title") or item.get("source") or f"资料 {index}").strip()
         content = str(item.get("content") or "").strip()
@@ -502,13 +522,16 @@ def _rag_material(items: list[dict], *, limit: int = 5) -> tuple[str, str]:
             f"[{index}] 标题：{title}\n内容：{content[:1200]}\n"
             f"来源：{source}\n来源编号：{source_id or '未提供'}"
         )
-        label = source
-        if source_id:
-            label += f"（{source_id}）"
-        sources.append(f"- [{index}] [{label}]({source_url})" if source_url else f"- [{index}] {label}")
+        sources.append({
+            "id": index,
+            "title": title,
+            "source": source,
+            "source_id": source_id or None,
+            "url": source_url or None,
+            "snippet": content[:120],
+        })
     material = "\n\n".join(records)
-    footer = "\n\n### 来源\n" + "\n".join(sources) if sources else ""
-    return material, footer
+    return material, sources
 
 
 def _explain_material(plan: dict) -> dict:
@@ -734,6 +757,49 @@ def _profile_brief(profile: dict) -> str:
         f"忌口{profile.get('taboos') or '无'}、疾病{list((profile.get('conditions') or {}).keys()) or '无'}、"
         f"厨具{list(extras.get('cookware') or []) or '未填'}。"
     )
+
+
+def _profile_constraints(profile: dict) -> str:
+    """咨询场景硬约束摘要（目标/过敏/忌口/疾病/宗教），供 rag_qa / reverse_nutrition / explain 注入（A14）。"""
+    if not profile:
+        return ""
+    goal = profile.get("goal_code") or profile.get("goal") or "maintain"
+    allergies = profile.get("allergies") or []
+    taboos = profile.get("taboos") or []
+    conditions = list((profile.get("conditions") or {}).keys())
+    extras = profile.get("extras") or {}
+    religion = extras.get("religion") or extras.get("religious_ethical") or []
+    if religion == ["无"]:
+        religion = []
+    parts = [f"目标 {goal}"]
+    if allergies:
+        parts.append(f"过敏 {', '.join(str(a) for a in allergies)}")
+    if taboos:
+        parts.append(f"忌口 {', '.join(str(t) for t in taboos)}")
+    if conditions:
+        parts.append(f"疾病 {', '.join(str(c) for c in conditions)}")
+    if religion:
+        parts.append(f"宗教忌口 {', '.join(str(r) for r in religion)}")
+    return "用户档案硬约束：" + "、".join(parts) + "。"
+
+
+def _goal_knowledge(profile: dict) -> str:
+    """A11：按用户目标检索权威知识素材，喂给报告叙事；失败/无档案返回空串。"""
+    if not profile:
+        return ""
+    goal = profile.get("goal_code") or "maintain"
+    query = {
+        "fat_loss": "减脂饮食 蛋白质 饱腹感",
+        "muscle_gain": "增肌 优质蛋白",
+        "glucose_control": "控糖 低升糖 碳水化合物",
+        "digestive_health": "肠胃调理 膳食纤维 清淡",
+    }.get(goal, "均衡膳食 营养")
+    try:
+        r = bc.rag_query(query, 3)
+        material, _ = _rag_material(r.get("items", []), limit=3)
+        return material or ""
+    except Exception:
+        return ""
 
 
 def _agent_system(profile: dict) -> str:
@@ -1757,10 +1823,14 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
                 f"已为你生成{label}膳食报告，覆盖能量、宏量供能比与 7 项关键微量"
                 f"（按窗口内已固定方案聚合）。"
             )
+            knowledge = _goal_knowledge(profile)
             context = (
                 f"动作：生成{label}膳食报告。\n"
+                f"{_profile_brief(profile)}\n"
                 "报告维度：能量、宏量供能比、7 项关键微量（按窗口内已固定方案聚合）。\n"
-                "引导：报告卡片在下方；右侧「膳食报告」面板可回看历史。"
+                "结论要求：结合用户目标做个性化表达（减脂看蛋白与饱腹、控糖看碳水分配、增肌看优质蛋白），说明原因及对当前目标的意义；数值只能引用报告结果，不得自行计算。\n"
+                + (f"知识库参考素材（仅作表达依据，不要标注其编号）：\n{knowledge}\n" if knowledge else "")
+                + "引导：报告卡片在下方；右侧「膳食报告」面板可回看历史。"
             )
             narration = _narrate(message, context, fallback, history)
             return {
@@ -1787,10 +1857,14 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
             return {"text": f"方案复盘失败：{e}。可能是方案未落库或后端未响应。", "blocks": []}
 
         fallback = "已为你复盘这份方案的营养，覆盖能量、宏量供能比与 7 项关键微量。"
+        knowledge = _goal_knowledge(profile)
         context = (
             "动作：复盘当前方案营养。\n"
+            f"{_profile_brief(profile)}\n"
             "报告维度：能量、宏量供能比、7 项关键微量。\n"
-            "引导：报告卡片在下方。"
+            "结论要求：结合用户目标个性化表达，说明原因及对当前目标的意义；数值只读报告结果。\n"
+            + (f"知识库参考素材（仅作表达依据，不要标注其编号）：\n{knowledge}\n" if knowledge else "")
+            + "引导：报告卡片在下方。"
         )
         narration = _narrate(message, context, fallback, history)
         return {
@@ -1819,25 +1893,26 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
         try:
             r = bc.reverse_nutrition(message, 5)
             items = r.get("items", [])
-            content, source_footer = _rag_material(items)
+            content, sources = _rag_material(items)
         except Exception:
             content = ""
-            source_footer = ""
+            sources = []
 
+        constraints = _profile_constraints(profile)
         fallback = "单看症状无法下结论，建议先就医检查；饮食上注意均衡，可结合档案做针对性调整（仅供参考，不构成诊断）。"
         narration = _llm_reply(
-            SYSTEM_INSTRUCTION + "\n针对症状咨询：给出可能的营养线索，措辞用「可能缺乏 / 建议关注」，不给定论，并注明仅供参考、不构成诊断、建议就医。" + _FMT,
-            f"症状：{message}\n检索线索：{content or '无'}",
+            SYSTEM_INSTRUCTION
+            + "\n针对症状咨询：像营养师那样给出可能的营养线索，结合生活实例，措辞用「可能缺乏 / 建议关注」，不给定论；"
+              "不要输出免责声明或「来源」小节（系统会统一附加）。结尾针对用户情况追问一句。" + _FMT,
+            (f"{constraints}\n\n" if constraints else "")
+            + f"症状：{message}\n检索线索：{content or '无'}",
             fallback,
             history,
+            temperature=0.7,
         )
-        # 【修复 BUG-026】只有真的检索到线索才可标注「来自知识库」；检索为空时不得声称有文献来源
-        # （可溯源/零编造铁律）。后缀作为确定性免责声明在流式后追加，正文由 LLM 组织。
-        if content:
-            suffix = source_footer + "\n\n> 以上营养线索仅供参考、不构成医学诊断，如有不适请及时就医。"
-        else:
-            suffix = "\n\n(以上为通用营养学常识，未检索到具体文献，仅供参考、不构成医学诊断，如有不适请及时就医。)"
-        return {"narration": narration, "suffix": suffix, "blocks": []}
+        # A8：免责声明由代码统一附加一次；来源走结构化 sources（A10），不再拼 markdown 页脚
+        suffix = "\n\n> 以上营养线索仅供参考、不构成医学诊断，如有不适请及时就医。"
+        return {"narration": narration, "suffix": suffix, "sources": sources, "blocks": []}
 
     # 知识问答
     # 解释「为什么这样搭」
@@ -1850,32 +1925,33 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
             }
         material = _explain_material(plan)
         _st("正在整理搭配依据")
-        fallback = "这套方案是结合你的档案与目标排的：主食打底保证供能，配菜兼顾蛋白质与蔬菜，具体依据如下…"
-        narration = _llm_reply(
+        constraints = _profile_constraints(profile)
+        fallback_sections = {"sections": [{"title": "搭配依据", "points": ["结合你的档案与目标排出这套方案，具体餐食与依据见卡片。"]}]}
+        # A12：结构化分节输出（JSON），前端按固定结构折叠渲染；正文只给一句自然引导
+        sections = _llm_json(
             SYSTEM_INSTRUCTION
-            + "\n用下方方案数据解释「为什么这样搭」或回应用户对当前搭配的质疑。先一句话给结论，再按骨架展开：\n"
-              "### 好在哪\n- 仅总结真正合理的餐次与做法亮点（1~3 条，每条 1 行）；若某餐已被改出双主食或缺蛋白等失衡搭配，严禁硬夸该餐；\n"
-              "### 三餐怎么搭\n- 一张表格列三餐：餐次 | 能量 | 蛋白 | 核心菜；\n"
-              "### 要注意\n- 点出当前方案的实际失衡风险（如双主食叠加、蛋白主菜缺位）及口径提示（1~2 条）；\n"
-              "结尾一句下一步引导（只能引导系统实际支持的单步动作，如「把午餐的蒸红薯换回蛋白质主菜」或「重新生成午餐」，严禁编造加餐餐位或跨餐挪菜等不存在的功能）。\n"
-              "禁止：逐字复述餐卡；出现「后端/依据码/筛选逻辑」等内部细节；把「该项未提供」当内容硬凑；下「达标」结论（null≠0，单餐微量是贡献值、不是全天达标）。\n"
-            + _FMT,
-            f"用户问：{message}\n方案数据：{json.dumps(material, ensure_ascii=False)}",
-            fallback,
-            history,
+            + "\n用下方方案数据解释「为什么这样搭」。只输出一个 JSON 对象：{\"sections\":[{\"title\":\"好在哪\",\"points\":[\"要点1\",\"要点2\"]}]}。"
+              "sections 可含「好在哪」「三餐怎么搭」「要注意」等小节，title 简短、points 1~3 条；"
+              "只总结真正合理之处，失衡处如实点出；不得出现「后端/依据码/筛选逻辑」等内部细节；不得编造数值。",
+            (f"{constraints}\n\n" if constraints else "")
+            + f"用户问：{message}\n方案数据：{json.dumps(material, ensure_ascii=False)}",
+            fallback_sections,
         )
-        # 确定性来源页脚：流式正文结束后追加，不依赖 LLM
-        return {"narration": narration, "suffix": _source_footer(), "blocks": []}
+        return {
+            "text": "搭配依据已经整理好了，分节如下。",
+            "sections": sections.get("sections", []),
+            "blocks": [],
+        }
 
     if kind == "rag_qa":
         _st("正在检索营养知识")
         try:
             r = bc.rag_query(message, 5)
             items = r.get("items", [])
-            content, source_footer = _rag_material(items)
+            content, sources = _rag_material(items)
         except Exception:
             content = ""
-            source_footer = ""
+            sources = []
 
         if not content:
             return {
@@ -1883,17 +1959,21 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
                 "blocks": [],
             }
 
-        fallback = "已根据知识库检索结果整理回答，请对照文末来源核验。"
+        constraints = _profile_constraints(profile)
+        fallback = "已根据知识库检索结果整理回答。"
         narration = _llm_reply(
             SYSTEM_INSTRUCTION
-            + "\n只能使用下方编号资料回答，在对应结论后标注 [1] [2] 形式的引用。"
-              "不得生成新的文献名、来源编号或链接。资料不足时要明说局限。"
-              "注意双口径（生重/成品）与油盐话术。" + _FMT,
-            f"问题：{message}\n\n编号检索资料：\n{content}",
+            + "\n你是专业营养师。用下方资料自然回答，结合生活实例，不要逐句打断；"
+              "结论后标注 [n] 引用即可，不要自己写「来源 / 参考文献」小节（来源由系统统一附加）。"
+              "资料里出现的参考值数值（如「成人每天 800mg」）可以直接引用，但不得自行推算。"
+              "结尾针对用户情况追问一句。注意双口径（生重/成品）与油盐话术。" + _FMT,
+            (f"{constraints}\n\n" if constraints else "")
+            + f"问题：{message}\n\n编号检索资料：\n{content}",
             fallback,
             history,
+            temperature=0.7,
         )
-        return {"narration": narration, "suffix": source_footer, "blocks": []}
+        return {"narration": narration, "sources": sources, "blocks": []}
 
     # 兜底（理论上不可达：classify 的 intent 均有分支，chat/plan_*/shopping_list 已路由到 _agent_loop）
     return {"text": "这个我暂时答不好。可以让我排今天的三餐、换候选、或生成膳食报告。", "blocks": []}
