@@ -18,7 +18,15 @@ psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'condition_rules=' |
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'production_rules=' || count(*) FROM app.v_production_condition_rules;"
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'review_activation=' || count(*) FROM audit.schema_migration WHERE migration_id IN ('2026-11-19-reverse-nutrition-activation','2026-11-19-condition-rule-review');"
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'knowledge_total=' || count(*) FROM knowledge.knowledge_doc WHERE NOT is_deleted;"
-psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'backlog=' || count(*) FROM knowledge.v_embedding_backlog;"
+# backlog 单独取数再用 shell 判断：psql -c 传中文会按客户端编码（Windows 下是 GBK）发过去，
+# 服务端 UTF8 直接报 invalid byte sequence，整步 initdb 挂掉。中文只留在 echo 里。
+BACKLOG=$(psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) FROM knowledge.v_embedding_backlog;")
+echo "backlog=${BACKLOG:-0}"
+if [ "${BACKLOG:-0}" -gt 0 ]; then
+    echo "[initdb 60] WARN: 还有 ${BACKLOG} 篇文档没有向量，语义检索会静默退化为关键词兜底，"
+    echo "[initdb 60] WARN: 但 04/22 验收仍会全绿。跑一次 database/15_RAG灌库脚本.py，"
+    echo "[initdb 60] WARN: 配法见 database/16_RAG对齐与灌库说明.md，灌完 backlog 应为 0。"
+fi
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'condition_rows=' || count(*) FROM core.health_condition;"
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'migrations=' || count(*) FROM audit.schema_migration;"
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'diet_app_super=' || rolsuper FROM pg_roles WHERE rolname='diet_app';"
