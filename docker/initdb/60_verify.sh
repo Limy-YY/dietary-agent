@@ -18,7 +18,15 @@ psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'condition_rules=' |
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'production_rules=' || count(*) FROM app.v_production_condition_rules;"
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'review_activation=' || count(*) FROM audit.schema_migration WHERE migration_id IN ('2026-11-19-reverse-nutrition-activation','2026-11-19-condition-rule-review');"
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'knowledge_total=' || count(*) FROM knowledge.knowledge_doc WHERE NOT is_deleted;"
-psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'backlog=' || count(*) FROM knowledge.v_embedding_backlog;"
+# 向量待灌队列：建库期恒 >0（64 号灌库尚未运行，65 号还会改文档正文）。默认只打印不判，
+# 避免空库重建被卡；设 REQUIRE_EMBEDDINGS=1 时作为交付门硬断言（灌库后复跑 60 用）。
+backlog=$(psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) FROM knowledge.v_embedding_backlog;")
+echo "backlog=${backlog}"
+echo "[initdb 60] 注：建库期 backlog 预期 >0；灌库后执行 database/67_知识库向量验收.sql（或 REQUIRE_EMBEDDINGS=1 复跑本步），backlog 必须归零"
+if [ "${REQUIRE_EMBEDDINGS:-0}" = "1" ] && [ "${backlog}" != "0" ]; then
+    echo "[initdb 60] ASSERT FAIL: REQUIRE_EMBEDDINGS=1 但 backlog=${backlog}，先执行 database/64_知识库向量灌库.py --run 再复跑"
+    exit 1
+fi
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'condition_rows=' || count(*) FROM core.health_condition;"
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'migrations=' || count(*) FROM audit.schema_migration;"
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'diet_app_super=' || rolsuper FROM pg_roles WHERE rolname='diet_app';"

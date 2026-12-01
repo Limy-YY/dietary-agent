@@ -47,12 +47,27 @@ ENV_EXAMPLE = ROOT / "backend" / ".env.example"
 
 # 本脚本负责的键：(说明, 默认值, 是否敏感)
 MANAGED = {
-    "DATABASE_URL": ("数据库连接串", "postgresql+psycopg://postgres@127.0.0.1:5432/diet_agent", False),
+    "DATABASE_URL": ("数据库连接串（读取/体检）", "postgresql+psycopg://postgres@127.0.0.1:5432/diet_agent", False),
+    "EMBEDDING_PGDSN": (
+        "灌库专用 DSN（需对 knowledge.knowledge_doc 有 UPDATE 权限，通常用 postgres 账号；"
+        "留空则退回 DATABASE_URL——但 app 账号对 knowledge 只读，灌库必失败，见 16 号说明）",
+        "",
+        False,
+    ),
     "EMBEDDING_BASE_URL": ("嵌入服务地址（OpenAI 兼容 /v1 前缀）", "https://api.siliconflow.cn/v1", False),
     "EMBEDDING_MODEL": ("嵌入模型", "BAAI/bge-m3", False),
     "EMBEDDING_DIM": ("向量维度（必须与 embedding 列一致）", "1024", False),
     "EMBEDDING_API_KEY": ("嵌入服务 API Key", "", True),
 }
+
+
+# 必需键（EMBEDDING_PGDSN 可选：缺省退回 DATABASE_URL，灌库前由 probe_write 拦只读账号）
+REQUIRED = [k for k in MANAGED if k != "EMBEDDING_PGDSN"]
+
+
+def seed_dsn(cfg: dict[str, str]) -> str:
+    """灌库写库用的 DSN：优先 EMBEDDING_PGDSN（需写权限），否则退回 DATABASE_URL。"""
+    return (cfg.get("EMBEDDING_PGDSN") or "").strip() or cfg["DATABASE_URL"]
 
 
 # --------------------------------------------------------------------------
@@ -145,6 +160,32 @@ def probe_db(url: str) -> tuple[bool, str]:
         return False, f"连不上或缺少对象：{msg}"
 
 
+def probe_write(url: str) -> tuple[bool, str]:
+    """灌库前预检：该 DSN 是否能 UPDATE knowledge.knowledge_doc。
+
+    15 脚本经 apply_document_embedding 写库（调用者权限），app 账号对 knowledge 只读，
+    必须在真正调 embedding 之前拦住，否则会白调一轮 API 再在写库时全失败。
+    """
+    try:
+        import psycopg
+    except ImportError:
+        return False, "未安装 psycopg：pip install \"psycopg[binary]>=3.1\""
+    try:
+        with psycopg.connect(dsn_for_psycopg(url), connect_timeout=8) as conn:
+            can = conn.execute(
+                "select has_table_privilege('knowledge.knowledge_doc', 'UPDATE')"
+            ).fetchone()[0]
+        if can:
+            return True, "可写 knowledge.knowledge_doc"
+        return False, (
+            "无 knowledge.knowledge_doc 写权限（app 账号只读，属有意设计）。"
+            "请把 EMBEDDING_PGDSN 设为 postgres 或有 UPDATE 权限的账号后重试（见 16 号说明）"
+        )
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc).strip().splitlines()[0]
+        return False, f"连不上：{msg}"
+
+
 def probe_embedding(base_url: str, model: str, key: str, dim: int, timeout: int = 30) -> tuple[bool, str]:
     """真发一次最小请求，验证 key / 模型 / 维度三者是否对得上。"""
     payload = json.dumps({"model": model, "input": ["连通性测试"]}, ensure_ascii=False).encode()
@@ -215,7 +256,7 @@ def configure(cfg: dict[str, str], interactive: bool, set_key_only: bool) -> dic
         if not cfg.get(key) and os.environ.get(key):
             cfg[key] = os.environ[key]
 
-    missing = [k for k, (_, default, _) in MANAGED.items() if not cfg.get(k) or cfg.get(k, "").startswith("<")]
+    missing = [k for k in REQUIRED if not cfg.get(k) or cfg.get(k, "").startswith("<")]
     if not missing:
         if interactive and not set_key_only:
             ans = input("\n配置已齐全，要替换哪些？直接回车=不替换，输入 K 只换 Key: ").strip().lower()
@@ -253,7 +294,7 @@ def find_engine() -> Path:
 def run_engine(cfg: dict[str, str], extra: list[str]) -> int:
     engine = find_engine()
     env = os.environ.copy()
-    env["PGDSN"] = dsn_for_psycopg(cfg["DATABASE_URL"])
+    env["PGDSN"] = dsn_for_psycopg(seed_dsn(cfg))
     env["EMBEDDING_BASE_URL"] = cfg["EMBEDDING_BASE_URL"]
     env["EMBEDDING_MODEL"] = cfg["EMBEDDING_MODEL"]
     env["EMBEDDING_DIM"] = cfg.get("EMBEDDING_DIM", "1024")
@@ -306,14 +347,14 @@ def main() -> int:
         return 0
 
     # ---------- 2 体检 ----------
-    ok_cfg = all(cfg.get(k) for k in MANAGED)
+    ok_cfg = all(cfg.get(k) for k in REQUIRED)
     if not ok_cfg:
-        lack = [k for k in MANAGED if not cfg.get(k)]
+        lack = [k for k in REQUIRED if not cfg.get(k)]
         print(f"\n[错误] 仍缺配置：{', '.join(lack)}", file=sys.stderr)
         return 2
 
     print("\n[体检] 数据库 ...")
-    db_ok, db_msg = probe_db(cfg["DATABASE_URL"])
+    db_ok, db_msg = probe_db(seed_dsn(cfg))
     print(f"  {'OK ' if db_ok else 'FAIL'} {db_msg}")
     if not db_ok:
         print("\n  排查建议：确认库已启动、DATABASE_URL 的端口/库名正确；"
@@ -350,6 +391,14 @@ def main() -> int:
             print("[取消] 已退出，配置已保存，下次 --run 直接跑。")
             return 0
 
+    # 灌库写权限预检：app 账号对 knowledge 只读，必须在调 embedding 之前拦住
+    wr_ok, wr_msg = probe_write(seed_dsn(cfg))
+    print(f"\n[体检] 灌库写权限 ...\n  {'OK ' if wr_ok else 'FAIL'} {wr_msg}")
+    if not wr_ok:
+        print("  排查建议：把 EMBEDDING_PGDSN 设为 postgres 或有 UPDATE 权限的账号"
+              "（见 16_RAG对齐与灌库说明.md），写回 backend/.env 后重试。", file=sys.stderr)
+        return 2
+
     if not args.no_probe:
         print("\n[体检] 嵌入服务 ...")
         em_ok, em_msg = probe_embedding(
@@ -363,8 +412,15 @@ def main() -> int:
     code = run_engine(cfg, extra)
 
     print("\n[复查] 灌库结果")
-    _, after = probe_db(cfg["DATABASE_URL"])
+    ok_after, after = probe_db(seed_dsn(cfg))
     print(f"  {after}")
+    # 灌库后硬验收：backlog 必须归零，否则以非零退出，避免"看起来成功"。
+    m = re.search(r"待灌 (\d+) 篇", after or "")
+    if ok_after and m and int(m.group(1)) != 0:
+        print(f"[失败] 仍有 {m.group(1)} 篇待灌/未灌文档：看 15 脚本报出的失败批次后重跑（幂等）。"
+              f"\n       或单独执行验收门：psql -d <库> -f database/67_知识库向量验收.sql",
+              file=sys.stderr)
+        return code if code != 0 else 1
     return code
 
 
