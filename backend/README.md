@@ -69,7 +69,7 @@ backend/
 | API-11 | GET /api/ingredients/search?q=&limit= | 食材搜索，含 `purine_level / sfa_g / iodine_ug / data_quality / source_note` |
 | API-12 | GET /api/dishes/search?q=&exclude_allergies= | 菜式搜索，过敏原三态判定（decision / reason） |
 | API-14 | POST /api/agent/chat（SSE） | 五事件 message / artifact / clarify / error / done（契约 §2.7 无 `session`）；已代理 Agent 服务（`AGENT_BASE_URL`，默认 `http://127.0.0.1:8001`），Agent 不可用时降级为 clarify / 文本兜底 |
-| API-15 | POST /api/agent/rag-query | 知识检索：pgvector 向量 + 关键词 RRF 混合检索，`method` 三态如实反映实际路径（`hybrid_rrf` / `rrf_text_only` / `keyword_fallback`） |
+| API-15 | POST /api/agent/rag-query | 知识检索：pgvector 向量 + 关键词 RRF 混合检索，`method` 四态如实反映实际路径（`hybrid_rrf` / `rrf_text_only` / `no_hit` / `func_missing`） |
 | API-16 | POST /api/agent/reverse-nutrition | 反向营养，附就医提示（`symptom_nutrient_map` 待数据岗补表） |
 | API-17/18/19 | GET /api/condition-rules/catalog · /production · POST /evaluate | 疾病规则目录（含审核状态）/ 正式规则 / 生产评估 |
 | 病种字典 | GET /api/conditions · /api/conditions/catalog | 档案三态选择 `condition_id` 的取值域，读 `core.health_condition`（与 `/condition-rules/catalog` 的规则目录不同）；数据由 `database/18_病种字典补齐_v1.2r1.sql` 补齐，当前 4 条：hypertension / diabetes / hyperlipidemia / gout |
@@ -93,20 +93,22 @@ backend/
 **数据库已就绪**：`pgvector 0.8.7` + `knowledge_doc.embedding vector(1024)` + HNSW 索引 + 检索函数均已落地（14 脚本已跑，验收自检 7 项全绿）。
 `postgres:18` 官方镜像装扩展不必换镜像，容器内 `apt-get install -y postgresql-18-pgvector` 即可；**注意该包会连带把 PostgreSQL 18.6 升到 18.7，装完必须 `docker restart` 容器**，否则报 `plpgsql.so: undefined symbol: heap_datum_update_type`。
 
-**接口已接入**：`POST /api/agent/rag-query` 调用上述函数，`method` 三态如实反映实际路径——`hybrid_rrf`（有向量）、`rrf_text_only`（无 key，仅关键词 RRF）、`keyword_fallback`（函数不可用或零命中）。
+**接口已接入**：`POST /api/agent/rag-query` 调用上述函数，`method` 四态如实反映实际路径——`hybrid_rrf`（查询向量已算出，向量+文本双路融合命中）、`rrf_text_only`（查询向量缺失/无 key，但文本路**有字面命中**；长句整句 `ILIKE '%…%'` 匹配不到时不走这里，而是 `no_hit`）、`no_hit`（两路都没命中，回落进程内关键词兜底，返回可能是噪声）、`func_missing`（`search_documents` 函数不可用：未部署/权限/维度不符）。注：`keyword_fallback` 是 `/reverse-nutrition` 的 `method`，不属于本接口。
 
-**灌库已完成**：26 条文档已全部写入 `BAAI/bge-m3` 1024 维向量（`backlog=0`），`method` 已为 `hybrid_rrf`。
-实测对比（同一接口 `POST /agent/rag-query`）：
+**灌库已完成**：43 条文档已全部写入 `BAAI/bge-m3` 1024 维向量（`backlog=0`，`vector_dims=1024` 全 43），`method` 已为 `hybrid_rrf`。
+实测对比（同一接口 `POST /agent/rag-query`；「无 key」列指查询向量缺失的旧状态，当前有 key、已灌库时为 `hybrid_rrf`）：
 
-| 查询 | 灌库前 | 灌库后 |
+| 查询 | 无 key（查询向量缺失） | 有 key + 已灌库 |
 |---|---|---|
-| `钠` | `rrf_text_only`，3 条 | `hybrid_rrf`，3 条，钠 0.032787（双路各排第 1，RRF 分加和） |
-| `血液里钠太多会怎样` | `keyword_fallback`，**0 条** | `hybrid_rrf`，5 条，钠排第一（向量相似度 0.7021） |
-| `蛋白质` | `rrf_text_only`，3 条 | `hybrid_rrf`，3 条 |
+| `钠` | `rrf_text_only`，3 条（字面命中） | `hybrid_rrf`，3 条，钠 0.032787（双路各排第 1，RRF 分加和） |
+| `血液里钠太多会怎样` | `no_hit`，回落 5 条关键词兜底噪声（整句 `ILIKE` 匹配不到，非 0 条） | `hybrid_rrf`，5 条，钠排第一（向量相似度 0.7021） |
+| `蛋白质` | `rrf_text_only`，3 条（字面命中） | `hybrid_rrf`，3 条 |
+
+> 关键：判断「检索有没有生效」不能看返回条数（`no_hit` 也会回落噪声），要看 `method` 与 `diag.with_emb`。
 
 长句类查询是向量路的主要收益：文本路要求整串子串命中，自然语言问句基本匹配不到。
 
-**数据边界**：知识库现只有 26 条营养素条目（维生素 / 矿物质 / 脂肪酸 / 纤维），不含疾病饮食、食物嘌呤、烹饪方法等主题，故此类自然语言长句检索会 0 命中并回落，属内容覆盖问题而非检索缺陷。
+**数据边界**：知识库现有 43 条（营养素知识 + 病种 + 知识主题，经 19 号扩充），仍不含完整的疾病饮食、食物嘌呤、烹饪方法等主题，故此类自然语言长句检索可能命中不足或回落，属内容覆盖问题而非检索缺陷。
 
 ## 数据库恢复（一次性）
 
