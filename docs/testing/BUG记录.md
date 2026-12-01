@@ -598,3 +598,12 @@
 - **根因**：① `is_executed` 列在 ORM `backend/app/models/meal_plan.py:79` 已定义、`routers/{mealplan,nutrition}.py` 均读写，但 v1.2r2 基线（01 dump / 02 结构）与全部迁移脚本都没落库，且 58 步引用的「迁移 37」文件从未提交（`database/` 只有同号的 `37_21号反向营养映射审核修订说明.md`）。② 两个互不相关的迁移都被编为 41 号，两个 initdb 脚本用宽 glob `41_*.sql` 各匹配到两个文件。
 - **状态**：已修（2026-11-25）。
 - **修复**：① 新增 `database/37_meal_plan_is_executed_v1.2r3.sql`（`ALTER TABLE app.meal_plan ADD COLUMN IF NOT EXISTS is_executed boolean NOT NULL DEFAULT false`，幂等，被 58 步 glob 命中，无需改脚本）；② `59_rag_sources.sh` → 精确 `41_RAG真实来源链接_v1.2r4.sql`、`59_review_activation.sh` → 精确 `41_反向营养映射审核激活_v1.2r4.sql`；③ `00_preflight.sh` 资产预检补 `37_*.sql`；④ `02_数据库结构...sql` 的 meal_plan 表补 `is_executed` 列；⑤ `09_文件校验值.sha256` 补 37/47~60 条目并更新改动文件 hash；⑥ 对齐 `docker/README.md` 与 `08_空库恢复与复跑说明.md` 的 initdb 步骤描述。
+
+## BUG-056 · 64 号灌库工具用只读账号灌库（permission denied for table knowledge_doc），backlog=0 空跑成功掩盖
+
+- **现象**：知识库存在事实待灌文档时（如 65 号冲刺收尾改文档后 backlog=26），`database/64_知识库向量灌库.py --run` 的 15 脚本逐条报 `[失败] 写回 … permission denied for table knowledge_doc`，26 篇全失败；后端接口不报错，`/rag-query` 的 `method` 静默退化。此前 backlog=0 时 `--run` 一路显示“成功”（实际没写任何东西），把缺陷掩盖。测试岗复验 issue 时定位到「向量没灌→检索退化」现象，逐层排查到本工具。
+- **层面**：数据库资产 `database/64_知识库向量灌库.py`（灌库工具）。
+- **根因**：15 脚本经 `knowledge.apply_document_embedding`（调用者权限）写 `knowledge.knowledge_doc`，需 UPDATE 权限；而 64 号把 `.env` 的 `DATABASE_URL`（app 账号 `diet_backend`，按架构对 core/knowledge 只读）直接当 `PGDSN` 灌库，读写账号没区分。16 号对齐说明已写明「15 要写 knowledge，得用 postgres 或有 UPDATE 权限的账号，diet_app 跑不了——有意为之」。
+- **状态**：已修（2026-12-01）。
+- **修复**：① 新增可选配置 `EMBEDDING_PGDSN`（灌库专用 DSN，需 knowledge 写权限，通常 postgres 账号），`seed_dsn()` 优先用它、否则回落 `DATABASE_URL`；② 灌库前 `probe_write()` 预检 `has_table_privilege('knowledge.knowledge_doc','UPDATE')`，只读账号直接拦下并提示「把 EMBEDDING_PGDSN 设为 postgres/有 UPDATE 权限账号」，避免白调一轮 API 才在写库时全失败；③ 灌完自检 backlog 不归零即非零退出；④ 新增 `database/67_知识库向量验收.sql` 硬验收门（backlog=0 且 with_emb=未删除文档数，否则 RAISE）；⑤ `60_verify.sh` 建库期只提示、`REQUIRE_EMBEDDINGS=1` 时可作交付门硬断言。
+- **备注**：65 号冲刺收尾会改文档正文并主动清空 26 篇主检索文档的向量（`CASE WHEN content 变了 THEN NULL`，设计行为），故每次跑完 65 必须重灌；已写进 07/08 重建 SOP（验收前显式 `64号 --run` + `67` 验收）。
