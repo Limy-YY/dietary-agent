@@ -76,6 +76,7 @@
 | BUG-062 | 早餐同餐重复乳制品（酸奶燕麦片 + 纯牛奶 + 原味酸奶） | 规则引擎早餐组合/校验 | 已修·待部署（2026-12-02） |
 | BUG-063 | 游客登录按钮 loading 提前复位 + ChatView 首次懒加载，出现抖动/延迟进入 | 前端登录时序/路由 | 已修（2026-12-02） |
 | BUG-064 | 游客无档案时「个人档案」骨架屏常驻（未建档被当成加载中） | 前端 profile store / 档案弹窗 | 已修（2026-12-02） |
+| BUG-065 | 刷新页面后当前会话聊天记录消失，点左侧会话才恢复（会话列表并发拉取覆盖已加载会话） | 前端 chat store | 已修（2026-12-02） |
 
 ---
 
@@ -716,3 +717,20 @@
   2. `ProfileModal` 查看态改四态：加载中（骨架）/ 加载失败（可重试）/ 未建档（空态 + 「现在建档」）/ 有档案（原视图）；新增 `enterEdit` / `retryLoad`；footer「编辑档案」仅在有档案时显示。
   3. `save()` 增加保护：`profile.error && !hasProfile` 时拒绝保存，避免把默认值写回真实档案（BUG-048 变体）。
 - **验证**：新游客打开档案显示空态而非骨架；点「现在建档」填写保存后 `PUT /api/profile` 200 并回显；`npm run build` 通过。
+
+## BUG-065 · 刷新页面后当前会话聊天记录消失，点左侧会话才恢复（会话列表并发拉取覆盖已加载会话）
+
+- **现象**：以游客（或其他账号）登录后在 `/` 按 F5，聊天区只剩问候语，当前会话历史不显示；点击左侧同一个会话后历史才恢复。发送一条消息时历史也会先「突然出现」再追加本轮回复。
+- **层面**：前端 chat store 会话初始化（`frontend/src/stores/chat.js`、`frontend/src/views/ChatView.vue`）。
+- **根因**：
+  1. 会话列表有两个拉取入口：`chat.js` store 初始化时调用 `refreshSessions()`，`ChatView.vue` 的 `onMounted` 又调用一次（后者用于「登录页实例化 store 时无 token、初始化被跳过」的场景）。硬刷新 `/` 时 token 已存在，两次请求几乎同时发出。
+  2. `refreshSessions()` 每次返回都执行 `sessions.value = items.map(toSession)`，把整个会话数组换成一批**全新的、`messages: []`、`_hydrated: false`** 的对象。
+  3. 只有 `!activeId.value || 列表里找不到 activeId` 时才 `hydrateSession(first)`。先返回的请求已设好 `activeId`，后返回的请求因此**跳过 hydrate**；而先返回请求的 `hydrateSession` 写入的是已被替换掉的旧对象，不在 `sessions` 里。
+  4. 结果：当前 active 会话对象始终未加载消息 → 聊天区为空。点击侧栏走 `switchSession()` → `hydrateSession(当前对象)`，所以恢复。
+- **状态**：已修（2026-12-02）。
+- **修复**：
+  1. `refreshSessions()` 增加在途 Promise 去重（`refreshPromise`），并发调用复用同一次请求，store 初始化与 ChatView 挂载不再各发一次。
+  2. 列表返回后按 `conversation_id` 复用已有 session 对象（只更新 title/updatedAt/messageCount 等摘要字段），保留已加载的 `messages` / `_hydrated`；未落库的本地草稿（`conversationId == null`）保留不丢。
+  3. 去掉「仅 activeId 为空才 hydrate」的条件：拉完列表后总是对当前会话（没有则列表首个）调用 `hydrateSession`，已有 `activeId` 也会补加载。
+  4. 新增「最后停留会话」记忆（`localStorage` 键 `sz_active_conversation`）：切换会话、采纳新会话、删除当前会话时写入；刷新时恢复顺序为「当前 activeId → 记忆的会话 → 列表最新一条」，不再无脑跳最新。「开启新对话」/登出清除记忆。
+- **验证**：`npm run build` 通过；硬刷新 `/` 后**停留在刷新前的那个会话**（即使它不是列表最新一条），历史直接展示、无需点击侧栏；登录页 → 游客进入路径不受影响。

@@ -143,6 +143,30 @@ export const useChatStore = defineStore('chat', () => {
   // 与 main.html 一致：首屏是问候语，只有「开启新对话」才展示欢迎页
   const showWelcome = ref(false)
 
+  // 刷新后回到「上次停留的会话」，而不是永远切到最新一条。
+  // 仅落库会话（conversationId 非空）可跨刷新恢复；草稿/新对话视为无记忆。
+  const ACTIVE_CONV_KEY = 'sz_active_conversation'
+
+  function readActiveConvId() {
+    try {
+      return localStorage.getItem(ACTIVE_CONV_KEY) || ''
+    } catch {
+      return ''
+    }
+  }
+
+  function rememberActive(session) {
+    try {
+      if (session && session.conversationId != null) {
+        localStorage.setItem(ACTIVE_CONV_KEY, String(session.conversationId))
+      } else {
+        localStorage.removeItem(ACTIVE_CONV_KEY)
+      }
+    } catch {
+      /* localStorage 不可用（隐私模式等）时忽略，仅失去跨刷新记忆 */
+    }
+  }
+
   const activeSession = computed(() => sessions.value.find((s) => s.id === activeId.value) || null)
   const messages = computed(() => activeSession.value?.messages || [])
   const isWelcome = computed(() => showWelcome.value && !messages.value.length)
@@ -176,6 +200,7 @@ export const useChatStore = defineStore('chat', () => {
       if (activeId.value === session.id) activeId.value = newId
       session.id = newId
     }
+    rememberActive(session)
   }
 
   /** 懒加载某会话的历史消息（文本）。已在加载 / 已加载 / 无后端 id 时跳过。
@@ -202,20 +227,57 @@ export const useChatStore = defineStore('chat', () => {
     return session._hydratePromise
   }
 
-  /** 从后端拉取会话列表（初始化时调用一次）。 */
+  // 会话列表加载在途 Promise：store 初始化与 ChatView 挂载会同时触发，
+  // 并发拉取时后到的响应会用全新对象覆盖已 hydrate 的会话（BUG-065）。
+  let refreshPromise = null
+
+  /** 从后端拉取会话列表（初始化时调用一次；并发调用复用同一 Promise）。 */
   async function refreshSessions() {
     if (!getToken()) return
-    try {
-      const { items } = await listConversations({ pageSize: 100 })
-      sessions.value = items.map(toSession)
-      if (!activeId.value || !sessions.value.some((s) => s.id === activeId.value)) {
-        const first = sessions.value[0]
-        activeId.value = first?.id || ''
-        if (first) hydrateSession(first)
+    if (refreshPromise) return refreshPromise
+    const tokenAtStart = getToken()
+    refreshPromise = (async () => {
+      try {
+        const { items } = await listConversations({ pageSize: 100 })
+        // 请求期间账号已切换/登出：丢弃旧账号的列表，避免回填到新会话
+        if (getToken() !== tokenAtStart) return
+        // 按 conversation_id 复用已有会话对象，保留已加载的消息与加载态，
+        // 避免全量重建对象把 hydrate 结果丢掉。
+        const prevById = new Map(sessions.value.map((s) => [s.id, s]))
+        const remote = items.map((item) => {
+          const prev = prevById.get(String(item.conversation_id))
+          if (!prev) return toSession(item)
+          const next = toSession(item)
+          prev.title = next.title
+          prev.createdAt = next.createdAt
+          prev.updatedAt = next.updatedAt
+          prev.messageCount = next.messageCount
+          prev.lastMessage = next.lastMessage
+          return prev
+        })
+        // 尚未落库的本地草稿（conversationId=null）不在后端列表里，保留它们
+        const drafts = sessions.value.filter((s) => s.conversationId == null)
+        sessions.value = [...drafts, ...remote]
+        // 优先恢复上次停留的会话：当前 activeId → 刷新前记忆 → 列表最新一条。
+        // 命中后总是补 hydrate，避免 BUG-065 里「activeId 已存在但对象未加载」的情况。
+        const rememberedId = readActiveConvId()
+        const active =
+          sessions.value.find((s) => s.id === activeId.value) ||
+          (rememberedId
+            ? sessions.value.find((s) => String(s.conversationId) === rememberedId)
+            : null) ||
+          sessions.value[0] ||
+          null
+        activeId.value = active?.id || ''
+        rememberActive(active)
+        if (active) hydrateSession(active)
+      } catch (e) {
+        /* 会话列表加载失败不阻塞新建会话 */
+      } finally {
+        refreshPromise = null
       }
-    } catch (e) {
-      /* 会话列表加载失败不阻塞新建会话 */
-    }
+    })()
+    return refreshPromise
   }
 
   /** 尚未落库的临时会话（conversationId=null，等首条消息由后端返回 id 后采纳） */
@@ -239,6 +301,7 @@ export const useChatStore = defineStore('chat', () => {
     const session = newSessionDraft()
     sessions.value.unshift(session)
     activeId.value = session.id
+    rememberActive(session) // 草稿无后端 id：清掉记忆，刷新后落到最新一条
     // 返回响应式代理，保证后续对流式内容的修改能被视图感知
     return sessions.value.find((s) => s.id === session.id) || session
   }
@@ -248,6 +311,7 @@ export const useChatStore = defineStore('chat', () => {
     const session = newSessionDraft()
     sessions.value.unshift(session)
     activeId.value = session.id
+    rememberActive(session)
     showWelcome.value = true
   }
 
@@ -256,7 +320,9 @@ export const useChatStore = defineStore('chat', () => {
     showWelcome.value = false
     activeId.value = id
     const s = sessions.value.find((x) => x.id === id)
-    if (s) hydrateSession(s)
+    if (!s) return
+    rememberActive(s)
+    hydrateSession(s)
   }
 
   async function renameSession(id, title) {
@@ -280,7 +346,8 @@ export const useChatStore = defineStore('chat', () => {
     sessions.value.splice(index, 1)
     if (activeId.value === id) {
       activeId.value = sessions.value[0]?.id || ''
-      const next = sessions.value[0]
+      const next = sessions.value[0] || null
+      rememberActive(next)
       if (next) hydrateSession(next)
     }
   }
@@ -551,6 +618,7 @@ export const useChatStore = defineStore('chat', () => {
     sessions.value = []
     activeId.value = ''
     showWelcome.value = false
+    rememberActive(null)
   }
 
   // 初始化：从后端拉会话列表（无 token 时跳过，不触发鉴权提示）
