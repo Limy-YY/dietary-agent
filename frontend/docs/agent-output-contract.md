@@ -32,7 +32,7 @@
 >
 > 生成来源：文本类回答（`rag_qa` / `reverse_nutrition` / `explain` / `report`）由 LLM 根据本轮问题、回答依据、结构化产物与档案/方案状态动态生成 2~3 条（IMP-084）；LLM 不可用、超时、返回不足 2 条时回退确定性规则表。配餐/换菜/确认等卡片动作仍用确定性 chip。生成与正文流式并行，不增加首字延迟。
 >
-> `done` 还可带 `sources: object[]`（结构化引用，可选）与 `sections: object[]`（结构化分节，可选）。`sources` 条目形如 `{id,title,source,source_id,url,snippet}`：前端把正文 `[n]` 渲染成上标数字，hover/focus/触屏点击弹出气泡（标题+摘要+机构/文号+原文链接）；文末「参考来源 · N」默认折叠，只列正文实际引用的条目并按首次引用顺序重排编号（IMP-063）。`source_id` 是无 URL 来源的文号（如 `DG-2022` / `DRIs 2023`），前端用它替代死链展示。
+> `done` 还可带 `sources: object[]`（结构化引用，可选）与 `sections: object[]`（结构化分节，可选）。`sources` 条目形如 `{id,title,source,source_id,url,snippet}`：前端把正文 `[n]` 渲染成上标数字，hover/focus/触屏点击弹出气泡（标题+摘要+机构/文号+原文链接）；文末「参考来源 · N」默认折叠，只列正文实际引用的条目并按首次引用顺序重排编号（IMP-063）。`source_id` 是无 URL 来源的文号（如 `DG-2022` / `DRIs 2023`），前端用它替代死链展示。前端只渲染 `n ≤ sources.length` 的引用；超出范围的编号（如模型误用文档 ID 的 `[15]`）直接丢弃，不暴露给用户。
 >
 > `message` 事件也可只带 `sources: object[]`（正文流开始前下发）：前端收到后立即建立引用映射，流式期间 `[n]` 就能渲染成上标气泡，不必等 `done`；`done.sources` 保留一份兜底。Agent 在 `agent.run()` 完成检索后、正文 token 开始前下发该帧。
 

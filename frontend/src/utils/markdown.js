@@ -116,12 +116,26 @@ md.inline.ruler.before('link', 'citation_ref', (state, silent) => {
   if (pos >= state.posMax || src.charCodeAt(pos) !== 0x5d /* ] */) return false
 
   const n = Number(digits)
-  const max = Number(state.env?.citeMax || 0)
-  if (!n || n > max) return false
+  if (!n) return false
 
   const after = pos + 1
   // [n](url) 是 markdown 链接语法，交回 link 规则，不把链接文字当引用
   if (after < state.posMax && src.charCodeAt(after) === 0x28 /* ( */) return false
+
+  const max = Number(state.env?.citeMax || 0)
+  if (n > max) {
+    // 有来源但编号不在本轮资料列表内（常见于模型把 doc_id 当引用号，如 [15]）：
+    // 直接吞掉，避免把无法溯源的编号暴露给用户；无来源时保持原文。
+    if (max > 0) {
+      if (!silent) {
+        const token = state.push('citation_invalid', '', 0)
+        token.content = ''
+      }
+      state.pos = after
+      return true
+    }
+    return false
+  }
 
   if (!silent) {
     // citeMap：检索原编号 → 展示编号（按首次引用顺序重排，避免 1、2、4 断档）
@@ -140,6 +154,9 @@ md.renderer.rules.citation_ref = (tokens, idx) => {
   const displayN = tokens[idx].meta?.displayN ?? n
   return `<sup class="cite-ref" data-cite="${n}" tabindex="0" role="button" aria-label="引用 ${displayN}">${displayN}</sup>`
 }
+
+// 超出本轮来源数量的编号（如模型误用 doc_id 的 [15]）不渲染
+md.renderer.rules.citation_invalid = () => ''
 
 export function renderMarkdown(text, env = {}) {
   if (!text) return ''

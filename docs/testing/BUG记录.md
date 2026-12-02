@@ -652,3 +652,18 @@
 - **状态**：已修（2026-12-02）。
 - **修复**：新增 `_confirmed_conditions(profile)`，只保留 `status == "confirmed"` 的疾病；`_profile_brief` 的「疾病」与 `_profile_constraints` 的硬约束摘要均改用它。unknown/suspected 不再出现在提示词里。
 - **验证**：`demo-user` 重跑「生成一日三餐」不再出现痛风提醒（海产建议改为通用表述）；「钙每天补多少」不再出现「你有高血压」。`py_compile` 通过。
+
+## BUG-061 · 铁咨询正文出现来源列表之外的 [15]（模型把 doc_id 当引用编号）
+
+- **现象**：回答「铁的每日推荐量…」正文末尾出现 `[15]`，但文末来源列表只有 5 条、没有第 15 条；前端把 `[15]` 原样露给用户，看起来像坏引用。
+- **层面**：Agent `_rag_material` + 前端 markdown 引用规则。
+- **根因**：
+  1. `_rag_material` 用 `source_id or doc_id` 填「来源编号」；NIH 铁营养知识的 `source_id` 为空、`doc_id=15`，于是喂给 LLM 的资料写成「来源编号：15」，模型把它当成引用编号，输出 `[15]`。
+  2. 前端 `citation_ref` 规则只把 `n <= 来源数` 的 `[n]` 转上标，`[15]` 超出范围后保持纯文本，没有做无效引用清理。
+- **状态**：已修（2026-12-02）。
+- **修复**：
+  1. `_rag_material` 不再用 `doc_id` 冒充 `source_id`；material 只在真实 `source_id` 存在时输出「来源编号」，结构化 `sources` 新增 `doc_id` 仅作内部溯源。
+  2. rag_qa / reverse_nutrition 提示词加硬约束：只能使用资料前的 `[1]~[N]` 编号，不得使用「来源编号」、文档 ID 或列表外编号（如 `[15]`）。
+  3. 前端 `markdown.js` 新增 `citation_invalid` 规则：本轮有来源时，`n > citeMax` 的 `[n]` 直接吞掉，不再以纯文本暴露；无来源时保持原文。
+- **验证**：`_rag_material` 对铁查询输出不再含「来源编号：15」（item 3 的 `source_id=None`、`doc_id=15` 仅留在结构化字段）；`renderMarkdown("两餐之间 [15]。", {citeMax:5})` 输出 `两餐之间 。`；`renderMarkdown(..., {citeMax:0})` 保留 `[15]`；`npm run build` / `py_compile` 通过。
+- **关联**：IMP-063（引用交互化 / 可溯源）。
