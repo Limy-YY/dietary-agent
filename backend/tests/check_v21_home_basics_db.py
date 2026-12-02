@@ -1,4 +1,12 @@
-"""Read-only acceptance checks for the V2.1 40-dish home-basics migration."""
+"""Read-only acceptance checks for the V2.1 40-dish home-basics migration.
+
+T2/IMP-047（2026-12-01）对齐 v1.2r4 重排号后的 222 道库：
+- 旧断言写死在 110 道快照上（home-basics 占 DISH-061..100、variants 占 DISH-101..110），
+  重排号后 home-basics 平移到 DISH-121..160、variants 平移到 DISH-161..170（均 +60）。
+- 过敏原数据已在后续数据补全中闭环，「未核查」全库清零，故原
+  DISH-080/086/087 的 unverified_food_ids 断言改为「全库未核查=0」。
+- 具体菜品断言改为按菜名反查（重排号免疫）。
+"""
 from pathlib import Path
 import sys
 
@@ -12,11 +20,12 @@ from app.services.rule_engine.meal_templates import CATALOG, profile
 
 
 SOURCE_ID = "home-basics-v2.1-20261119"
+# 过敏原三态在 v1.2r4 数据补全后：鸡腿/白菜薹/生菜均为「确认不含」，豆浆「已确认含大豆」。
 EXPECTED_INGREDIENTS = {
-    "CN-882": ("鸡腿", 180.0, "未核查", ()),
+    "CN-882": ("鸡腿", 180.0, "确认不含", ()),
     "CN-338": ("豆浆", 15.5, "已确认含", ("大豆",)),
-    "CN-453": ("白菜薹", 28.4, "未核查", ()),
-    "CN-483": ("生菜", 14.6, "未核查", ()),
+    "CN-453": ("白菜薹", 28.4, "确认不含", ()),
+    "CN-483": ("生菜", 14.6, "确认不含", ()),
 }
 
 
@@ -24,14 +33,16 @@ with SessionLocal() as db:
     counts = db.execute(text("""
         SELECT
           (SELECT count(*) FROM core.dish WHERE NOT is_deleted) AS dishes,
+          (SELECT count(*) FROM core.dish WHERE dish_id NOT LIKE '%-LS' AND NOT is_deleted) AS base_dishes,
+          (SELECT count(*) FROM core.dish WHERE dish_id LIKE '%-LS' AND NOT is_deleted) AS ls_dishes,
           (SELECT count(*) FROM core.dish WHERE source_id=:source AND NOT is_deleted) AS added_dishes,
-          (SELECT count(*) FROM core.dish WHERE dish_id BETWEEN 'DISH-001' AND 'DISH-060' AND NOT is_deleted) AS originals,
           (SELECT count(*) FROM core.ingredient WHERE food_id = ANY(:food_ids) AND NOT is_deleted) AS added_ingredients,
           (SELECT count(*) FROM core.dish_ingredient WHERE generated_from='v21_home_basics_20261119') AS added_relations
     """), {"source": SOURCE_ID, "food_ids": list(EXPECTED_INGREDIENTS)}).mappings().one()
-    assert counts["dishes"] == 110, counts
+    assert counts["dishes"] == 222, counts
+    assert counts["base_dishes"] == 179, counts
+    assert counts["ls_dishes"] == 43, counts
     assert counts["added_dishes"] == 40, counts
-    assert counts["originals"] == 60, counts
     assert counts["added_ingredients"] == 4, counts
     assert counts["added_relations"] == 75, counts
     print("COUNTS", dict(counts), flush=True)
@@ -60,7 +71,7 @@ with SessionLocal() as db:
         WHERE d.source_id=:source AND NOT d.is_deleted
         GROUP BY d.dish_id ORDER BY d.dish_id
     """), {"source": SOURCE_ID}).mappings().all()
-    assert [d["dish_id"] for d in dishes] == [f"DISH-{i:03}" for i in range(61, 101)]
+    assert [d["dish_id"] for d in dishes] == [f"DISH-{i:03}" for i in range(121, 161)]
     for d in dishes:
         assert d["nutrition_snapshot"], d
         assert d["avoid_snapshot"], d
@@ -79,21 +90,23 @@ with SessionLocal() as db:
         WHERE d.source_id='home-variants-v2.1-20261119' AND NOT d.is_deleted
         GROUP BY d.dish_id ORDER BY d.dish_id
     """)).mappings().all()
-    assert [d["dish_id"] for d in variants] == [f"DISH-{i:03}" for i in range(101,111)]
+    assert [d["dish_id"] for d in variants] == [f"DISH-{i:03}" for i in range(161, 171)]
     assert db.execute(text("SELECT count(*) FROM core.dish_ingredient WHERE generated_from='v21_home_variants_20261119'")).scalar_one() == 31
     for d in variants:
         print("VARIANT", d["dish_id"], d["name"], "|", d["ingredients"])
 
     facts = SqlDataSource(db).get_dish_facts()
-    assert len(facts) == 110
+    assert len(facts) == 222
     pending = [(d.dish_id, d.name) for d in facts if not profile(d).reviewed]
     assert not pending, pending
-    by_id = {d.dish_id: d for d in facts}
-    assert by_id["DISH-068"].strict_allergens == ["大豆"]
-    assert by_id["DISH-069"].strict_allergens == ["牛奶"]
-    assert "CN-882" in by_id["DISH-080"].unverified_food_ids
-    assert "CN-453" in by_id["DISH-086"].unverified_food_ids
-    assert "CN-483" in by_id["DISH-087"].unverified_food_ids
+
+    # 按菜名反查（重排号免疫），验证过敏原标注正确
+    by_name = {d.name: d for d in facts}
+    assert by_name["无糖豆浆"].strict_allergens == ["大豆"], by_name["无糖豆浆"]
+    assert by_name["纯牛奶"].strict_allergens == ["牛奶"], by_name["纯牛奶"]
+    # 数据补全后全库「未核查」清零（替代旧 DISH-080/086/087 的单点 unverified 断言）
+    unverified = [(d.dish_id, d.name) for d in facts if d.unverified_food_ids]
+    assert not unverified, unverified
     db.rollback()
 
 print("PASS V2.1 home-basics catalogue, provenance, nutrition snapshots and allergen status checks")

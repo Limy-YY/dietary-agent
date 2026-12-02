@@ -51,7 +51,7 @@ class DemoFlowTests(unittest.TestCase):
         self.assertEqual(result["blocks"][0]["status"], "fixed")
 
     def test_rag_sources_are_numbered_from_real_fields(self):
-        material, footer = agent._rag_material([{
+        material, sources = agent._rag_material([{
             "doc_id": "12",
             "title": "钙摄入建议",
             "content": "一段检索内容",
@@ -61,7 +61,14 @@ class DemoFlowTests(unittest.TestCase):
         }])
         self.assertIn("[1] 标题：钙摄入建议", material)
         self.assertIn("来源编号：DRI-2023", material)
-        self.assertIn("[1] [中国居民膳食营养素参考摄入量（DRI-2023）](https://example.test/dri)", footer)
+        self.assertEqual(sources, [{
+            "id": 1,
+            "title": "钙摄入建议",
+            "source": "中国居民膳食营养素参考摄入量",
+            "source_id": "DRI-2023",
+            "url": "https://example.test/dri",
+            "snippet": "一段检索内容",
+        }])
 
     def test_meal_card_preserves_candidate_sources(self):
         card = blocks.meal_card_block(plan())

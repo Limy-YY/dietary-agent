@@ -1,4 +1,9 @@
-"""Read-only recipe audit against the same data source used by the engine."""
+"""Read-only recipe audit against the same data source used by the engine.
+
+T2/IMP-047（2026-12-01）对齐 v1.2r4 重排号后的 222 道库：
+- 总数断言由 >=110 收紧为 ==222（179 基础 + 43 少盐）。
+- 手动复核的 5 道「FLAGGED CASE」随重排号平移 +60（home-basics 61→121、variants 101→161）。
+"""
 from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -8,7 +13,7 @@ from app.services.rule_engine.portion_policy import ingredient_weights, serving_
 from app.services.rule_engine.meal_templates import profile
 with SessionLocal() as db:
     rows=SqlDataSource(db).get_dish_facts()
-    print('CATALOG',len(rows));assert len(rows)>=110
+    print('CATALOG',len(rows));assert len(rows)==222
     missing=[];unclear=[];sodium_review=[]
     for d in rows:
         w=ingredient_weights(d)
@@ -22,7 +27,8 @@ with SessionLocal() as db:
     print('MISSING/INVALID RECIPE OR ENERGY',missing,'UNREVIEWED ROLE',unclear)
     print('REVIEW sodium vs added salt (not automatic errors)',sodium_review)
     by={d.dish_id:d for d in rows}
-    for i in ('DISH-061','DISH-110','DISH-072','DISH-067','DISH-079'):
+    # v1.2r4 重排号：原 DISH-061/110/072/067/079 平移到 121/170/132/127/139（均 +60）
+    for i in ('DISH-121','DISH-170','DISH-132','DISH-127','DISH-139'):
         d=by.get(i);assert d is not None
         print('FLAGGED CASE',i,d.name,ingredient_weights(d),d.energy_kcal,d.sodium_mg)
     assert not missing,'Source records incomplete; do not invent values'
