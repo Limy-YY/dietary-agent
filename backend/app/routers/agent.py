@@ -3,9 +3,14 @@
 API-15：优先走 `knowledge.search_documents` 的 RRF 混合检索（向量路 + 关键词路，
 权重 1:1、`k=60`、`top_k=5`、每路池 20）；未配置 `EMBEDDING_API_KEY` 或函数不可用时，
 自动退化为纯关键词 RRF；再不行回落进程内关键词兜底。`method` 与 `diag` 如实区分
-「函数没部署」「向量没灌」「两路都没命中」三种情况（BUG-032）。
+「函数没部署」「向量没灌」「命中了但被门槛拒绝」「没有可靠结果」四种情况（BUG-032 / IMP-089）。
+
+IMP-089：结果必须过「结果侧双门槛」——关键词兜底有最低分，仅向量命中的条目还要有
+标题/正文/aliases 的字面支持或达到强相似度；过不了就返回空 `items`，
+`method=no_hit`，不再把弱相关文档交给 Agent 强答。
 T10 反向营养：symptom_nutrient_map 表待数据岗补（D3），先走知识库关键词兜底。
 """
+import json
 import logging
 import re
 
@@ -43,6 +48,15 @@ _CJK_STOP_WORDS = {
     "我", "你", "他", "她", "的", "了", "吗", "呢", "啊", "和", "与", "及", "或",
     "在", "是", "有", "要", "吃", "这", "那", "一些", "比较", "告诉", "建议", "请",
     "告诉我", "问题", "情况", "时候", "一般", "大概", "左右",
+}
+
+#: IMP-089：营养领域的泛词。它们可以参与召回，但不能单独证明「文档在讲用户问的东西」，
+#: 否则「地中海饮食靠谱吗」会靠一个「饮食」命中一堆无关文档。
+_GENERIC_QUERY_TERMS = {
+    "饮食", "营养", "食物", "食品", "健康", "影响", "关系", "作用", "功效",
+    "搭配", "建议", "注意", "适合", "好处", "坏处", "改善", "控制", "替代",
+    "提高", "降低", "怎么", "怎样", "如何", "什么", "哪些", "多少",
+    "需要", "应该", "可以", "吃", "喝", "补",
 }
 
 
@@ -86,14 +100,18 @@ def _tokenize(query: str) -> list[str]:
     return out[:12]
 
 
-def _score_terms(terms: list[str], title: str, content: str, category: str) -> float:
-    """命中度打分：title 0.9 / category 0.5 / content 0.7，取实词均值。
+def _score_terms(
+    terms: list[str], title: str, content: str, category: str, aliases: str = ""
+) -> float:
+    """命中度打分：title 0.9 / aliases 0.8 / content 0.7 / category 0.5，取实词均值。
 
     停用词只召回不计分；实词全不命中返回 0（该文档直接不进结果）。
+    IMP-089：加入 aliases，保证「隔夜菜」这类只命中别名的查询在关键词兜底里也能过门槛。
     """
     title = (title or "").lower()
     content = (content or "").lower()
     category = (category or "").lower()
+    aliases = (aliases or "").lower()
     weights: list[float] = []
     for t in terms:
         if t in _CJK_STOP_WORDS:
@@ -101,6 +119,8 @@ def _score_terms(terms: list[str], title: str, content: str, category: str) -> f
         t = t.lower()
         if t in title:
             weights.append(0.9)
+        elif t in aliases:
+            weights.append(0.8)
         elif t in category:
             weights.append(0.5)
         elif t in content:
@@ -110,7 +130,91 @@ def _score_terms(terms: list[str], title: str, content: str, category: str) -> f
     return round(sum(weights) / len(weights), 6) if weights else 0.0
 
 
-def _search_knowledge(query: str, top_k: int, db: Session) -> list[RagItem]:
+def _nutrient_names(query: str, db: Session) -> list[str]:
+    """取查询命中的营养素主名；识别失败不影响检索主流程（也方便单测用假 DB）。"""
+    try:
+        return [
+            str(h.get("name_zh") or "").split("（")[0].strip()
+            for h in _match_nutrients(query, db)
+        ]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _specific_terms(query: str, nutrient_names: list[str]) -> list[str]:
+    """IMP-089：可用于「字面支持」判断的实词。
+
+    去掉停用词与营养领域泛词；营养素名（含单字「钙/铁/锌」）单独补回。
+    """
+    terms = [
+        t for t in _tokenize(query)
+        if t not in _CJK_STOP_WORDS and t not in _GENERIC_QUERY_TERMS
+    ]
+    terms.extend(n for n in nutrient_names if n and n in (query or ""))
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in terms:
+        t = (t or "").strip()
+        if t and t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
+def _meta_aliases(meta: dict | str | None) -> list[str]:
+    """从 knowledge_doc.meta_data 取 aliases/keywords；兼容 JSON 字符串。"""
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            meta = {}
+    meta = meta if isinstance(meta, dict) else {}
+    out: list[str] = []
+    for key in ("aliases", "keywords"):
+        value = meta.get(key)
+        if isinstance(value, list):
+            out.extend(
+                str(v) for v in value
+                if v and str(v) not in _GENERIC_QUERY_TERMS
+            )
+    return out
+
+
+def _doc_supports(
+    query: str,
+    terms: list[str],
+    nutrient_names: list[str],
+    title: str,
+    content: str,
+    meta: dict | str | None,
+) -> bool:
+    """文档是否真的在讲用户问的东西（IMP-089 字面支持门槛）。
+
+    三条任一成立即可：
+    1. 文档 aliases/keywords 里有词（≥2 字）原样出现在 query 里（「隔夜菜」「减脂」靠这条）；
+    2. 查询命中的营养素名出现在标题/正文里（「钙每天多少」靠这条）；
+    3. 查询实词出现在标题/正文里（「痛风」「骨质疏松」靠这条）。
+    """
+    query_l = (query or "").lower()
+    hay = f"{title or ''}\n{content or ''}".lower()
+
+    aliases = _meta_aliases(meta)
+    if any(len(a) >= 2 and a.lower() in query_l for a in aliases):
+        return True
+
+    raw = f"{title or ''}\n{content or ''}"
+    if any(n and n in raw for n in nutrient_names):
+        return True
+
+    return any(t.lower() in hay for t in terms)
+
+
+def _search_knowledge(
+    query: str,
+    top_k: int,
+    db: Session,
+    nutrient_names: list[str] | None = None,
+) -> list[RagItem]:
     """关键词检索（B4 重写）：knowledge_doc 为主，nutrient_knowledge 补位。
 
     旧实现按空格分词 + 整串 `ILIKE '%整句%'` + AND 语义，中文无空格查询必然 0 命中。
@@ -120,6 +224,10 @@ def _search_knowledge(query: str, top_k: int, db: Session) -> list[RagItem]:
     if not terms:
         return []
     n = len(terms)
+    settings = get_settings()
+    if nutrient_names is None:
+        nutrient_names = _nutrient_names(query, db)
+    support_terms = _specific_terms(query, nutrient_names)
 
     # 中文问句没有空格，不能把整句当成一个 AND 关键词：先按分词结果 OR 召回，
     # 再给「别名 / 标题整串出现在问句里」的文档加权（沿用主线的别名匹配思路）。
@@ -135,7 +243,7 @@ def _search_knowledge(query: str, top_k: int, db: Session) -> list[RagItem]:
     title_in_query = "(length(title) >= 2 AND :query ILIKE '%' || title || '%')"
     rows = db.execute(
         text(
-            f"SELECT knowledge_doc_id, title, content, category, source, source_id, "
+            f"SELECT knowledge_doc_id, title, content, category, source, source_id, meta_data, "
             f"       NULLIF(meta_data ->> 'source_url', '') AS source_url, "
             f"       (CASE WHEN {alias_match} THEN 1.0 "
             f"        WHEN {title_in_query} THEN 0.95 ELSE 1.0 END) AS boost "
@@ -147,10 +255,26 @@ def _search_knowledge(query: str, top_k: int, db: Session) -> list[RagItem]:
     ).mappings().all()
 
     scored = [
-        (_score_terms(terms, r["title"], r["content"], r["category"]) * float(r["boost"] or 1.0), r)
+        (
+            _score_terms(
+                terms, r["title"], r["content"], r["category"],
+                " ".join(_meta_aliases(r.get("meta_data"))),
+            ) * float(r["boost"] or 1.0),
+            r,
+        )
         for r in rows
     ]
-    scored = [s for s in scored if s[0] > 0]
+    # IMP-089：先过最低分，再过「字面支持」，只有泛词命中/无关文档不进入结果。
+    threshold = settings.RAG_KEYWORD_MIN_SCORE if settings.RAG_GATE_ENABLED else 0.0
+    scored = [s for s in scored if s[0] > threshold]
+    if settings.RAG_GATE_ENABLED:
+        scored = [
+            (s, r) for s, r in scored
+            if _doc_supports(
+                query, support_terms, nutrient_names,
+                r["title"], r["content"], r.get("meta_data"),
+            )
+        ]
     scored.sort(key=lambda x: (-x[0], x[1]["knowledge_doc_id"]))
     items = [
         RagItem(
@@ -183,7 +307,7 @@ def _search_knowledge(query: str, top_k: int, db: Session) -> list[RagItem]:
         nscored = [
             (_score_terms(terms, r["name_zh"], r["content"], ""), r) for r in nrows
         ]
-        nscored = [s for s in nscored if s[0] > 0]
+        nscored = [s for s in nscored if s[0] > threshold]
         nscored.sort(key=lambda x: (-x[0], x[1]["nutrient_id"]))
         items.extend(
             RagItem(
@@ -217,22 +341,33 @@ def _embedding_stats(db: Session) -> dict:
 def _search_hybrid(query: str, top_k: int, db: Session) -> tuple[list[RagItem], str, dict]:
     """RRF 混合检索（`knowledge.search_documents`），不可用时回落关键词兜底。
 
-    返回 `(items, method, diag)`。`method` 只描述「实际走了哪条路、有没有命中」：
+    返回 `(items, method, diag)`。`method` 只描述「实际走了哪条路、有没有可靠命中」：
 
-    - `hybrid_rrf`：有查询向量，向量 + 文本双路融合；
+    - `hybrid_rrf`：有查询向量，向量 + 文本双路融合且有条目通过相关性门槛；
     - `rrf_text_only`：查询向量缺失/为空，只剩文本 RRF；
-    - `no_hit`：两路都没命中（含只有文本路的情况）；
+    - `keyword_fallback`：混合检索没命中/全被门槛拒绝，但关键词兜底有条目通过门槛；
+    - `no_hit`：门槛后没有可靠结果，`items` 为空（IMP-089 前这里可能带弱相关噪声）；
     - `func_missing`：`search_documents` 不可用（函数未部署 / 权限 / 维度不符），回落进程内关键词。
 
-    `diag` 固定带 `has_query_vector`、`with_emb`、`total_docs`，用来把「函数缺失」与
-    「向量未灌」分开——只看 `method` 会把两者混成一句话，排查会走错方向（BUG-032）。
+    `diag` 固定带 `has_query_vector`、`with_emb`、`total_docs`，以及 `gate`/`rejected`，
+    用来把「函数缺失」「向量未灌」「命中了但被门槛拒绝」分开（BUG-032 / IMP-089）。
     """
     settings = get_settings()
     embedding = embed_text(query)
     diag = {"has_query_vector": embedding is not None, **_embedding_stats(db)}
+    diag["gate"] = {
+        "enabled": settings.RAG_GATE_ENABLED,
+        "keyword_min_score": settings.RAG_KEYWORD_MIN_SCORE,
+        "strong_sim": settings.RAG_STRONG_SIM,
+    }
+    nutrient_names = _nutrient_names(query, db)
+    support_terms = _specific_terms(query, nutrient_names)
+    # 多取一倍再过滤，避免门槛把 top_k 削到只剩一两条。
+    fetch_k = max(top_k, top_k * settings.RAG_GATE_POOL_MULTIPLIER)
     sql = text(
         "SELECT s.knowledge_doc_id, s.title, s.category, s.content, s.score, "
-        "       s.vector_rank, s.text_rank, d.source, d.source_id, "
+        "       s.vector_rank, s.text_rank, s.vector_similarity, "
+        "       d.source, d.source_id, d.meta_data, "
         "       NULLIF(d.meta_data ->> 'source_url', '') AS source_url "
         "FROM knowledge.search_documents("
         "CAST(:q AS text), CAST(:emb AS vector), "
@@ -246,7 +381,7 @@ def _search_hybrid(query: str, top_k: int, db: Session) -> tuple[list[RagItem], 
             {
                 "q": query,
                 "emb": to_pgvector_literal(embedding),
-                "limit": top_k,
+                "limit": fetch_k,
                 "min_sim": settings.RAG_MIN_SIMILARITY,
                 "rrf_k": settings.RAG_RRF_K,
             },
@@ -255,11 +390,34 @@ def _search_hybrid(query: str, top_k: int, db: Session) -> tuple[list[RagItem], 
         # 函数未部署 / 权限不足 / 维度不符：回到进程内关键词兜底，不影响出参结构
         logger.warning("search_documents 不可用，回落关键词兜底：%s", exc)
         db.rollback()
-        return _search_knowledge(query, top_k, db), "func_missing", diag
+        return _search_knowledge(query, top_k, db, nutrient_names), "func_missing", diag
 
-    if not rows:
-        # 两路都没命中：向量没灌 / 查询向量缺失 / 关键词确实不匹配，原因看 diag
-        return _search_knowledge(query, top_k, db), "no_hit", diag
+    accepted: list[tuple[dict, float | None]] = []
+    rejected = 0
+    for r in rows:
+        sim = float(r["vector_similarity"]) if r.get("vector_similarity") is not None else None
+        text_hit = r.get("text_rank") is not None
+        vector_hit = r.get("vector_rank") is not None
+        keep = True
+        if settings.RAG_GATE_ENABLED and vector_hit and not text_hit:
+            # 仅向量命中：必须有字面支持，或相似度高到足以独立成立。
+            supports = _doc_supports(
+                query, support_terms, nutrient_names,
+                r["title"] or "", r["content"] or "", r.get("meta_data"),
+            )
+            keep = supports or (sim is not None and sim >= settings.RAG_STRONG_SIM)
+        if keep:
+            accepted.append((r, sim))
+        else:
+            rejected += 1
+    diag["rejected"] = rejected
+
+    if not accepted:
+        # 两路都没命中，或命中项全被门槛拒绝：回落进程内关键词兜底。
+        fallback = _search_knowledge(query, top_k, db, nutrient_names)
+        if settings.RAG_GATE_ENABLED:
+            return fallback, ("keyword_fallback" if fallback else "no_hit"), diag
+        return fallback, "no_hit", diag
 
     items = [
         RagItem(
@@ -271,9 +429,10 @@ def _search_hybrid(query: str, top_k: int, db: Session) -> tuple[list[RagItem], 
             source_url=r["source_url"],
             category=r["category"],
             score=float(r["score"]) if r["score"] is not None else None,
+            vector_similarity=sim,
             kind="doc",
         )
-        for r in rows
+        for r, sim in accepted[:top_k]
     ]
     return items, ("hybrid_rrf" if embedding is not None else "rrf_text_only"), diag
 
@@ -432,12 +591,18 @@ def _search_nutrient_reference(query: str, db: Session) -> list[RagItem]:
 def rag_query(req: RagQueryRequest, db: Session = Depends(get_db)) -> ApiResponse[RagResult]:
     """RAG 知识库检索（RRF 混合检索，兼容关键词退化；每条带 doc_id 溯源）。
 
-    B7：命中营养素时先去 `core.nutrient_reference` 取定量参考值（kind=reference），
+    B7：命中营养素时先去 `core.nutrient_reference` 取定量参考值（kind=reference）；
     再按原检索顺序补齐文档，总量仍受 `top_k` 约束。
     """
     items, method, diag = _search_hybrid(req.query, req.top_k, db)
     refs = _search_nutrient_reference(req.query, db)
     if refs:
+        # 文档路为空、但营养素参考值命中：method 标 reference_only，
+        # 避免 no_hit 与「items 非空」自相矛盾（IMP-089）。
+        if not items:
+            diag = dict(diag or {})
+            diag["doc_method"] = method
+            method = "reference_only"
         items = (refs + items)[: req.top_k]
     return api_success(RagResult(items=items, method=method, diag=diag))
 

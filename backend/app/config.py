@@ -49,6 +49,15 @@ class Settings(BaseSettings):
     RAG_TOP_K_DEFAULT: int = 5
     RAG_POOL_MULTIPLIER: int = 4  # 仅用于文档记录后端对池大小的预期，实际池由 SQL 函数决定
 
+    # IMP-089 结果侧相关性门槛：知识库没覆盖时不再把弱相关文档交给 Agent 强答。
+    # keyword_min_score：关键词兜底 `_score_terms` 最低分（实测域外泛词 0.10-0.14、域内实词 0.263+）。
+    # strong_sim：无字面支持时，仅向量命中的条目需达到的强相似度（实测域外最高 0.568）。
+    # gate_enabled：回滚开关；false 时保持旧行为（no_hit 仍可能带弱相关 items）。
+    RAG_KEYWORD_MIN_SCORE: float = 0.20
+    RAG_STRONG_SIM: float = 0.68
+    RAG_GATE_ENABLED: bool = True
+    RAG_GATE_POOL_MULTIPLIER: int = 2  # 先取 top_k*N 再过滤，避免门槛后条数过少
+
     # Agent 服务（agent/ 目录的 FastAPI，默认 8001）：/agent/chat 代理目标
     AGENT_BASE_URL: str = "http://127.0.0.1:8001"
     AGENT_TIMEOUT_S: float = 60.0

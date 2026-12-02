@@ -688,6 +688,72 @@ def _rag_material(
     return "\n\n".join(records), sources, docs
 
 
+def _rag_has_reference(items: list[dict]) -> bool:
+    """reference/notice 是确定性数值或「库内暂无参考值」提示，仍算有效依据。"""
+    return any(
+        str((it or {}).get("kind") or "") in ("reference", "notice")
+        for it in (items or [])
+    )
+
+
+def _rag_items(result: dict | None) -> list[dict]:
+    """只采信后端明确可用的检索结果（IMP-089）。
+
+    后端门槛开启后 `no_hit` 的 items 应为空；这里再做一层防御：
+    `no_hit` 即使带了文档类 items 也不采信，只有 reference/notice 例外。
+    """
+    r = result or {}
+    items = list(r.get("items") or [])
+    if str(r.get("method") or "") == "no_hit" and not _rag_has_reference(items):
+        return []
+    return items
+
+
+#: IMP-089：知识库未覆盖时的正文口径（只写通用建议，说明由 suffix 统一承接）。
+_GENERAL_ADVICE_SYSTEM = (
+    "正文只写通用、保守的营养常识，不引用资料、不声称查过文献。"
+    "不得给出具体数值、剂量、参考摄入量或治疗方案；"
+    "只有问题本身涉及疾病、用药或身体不适时，才用半句建议咨询医生。"
+)
+
+#: 放在 _QA_TONE 之后，覆盖「把选择权和下一步交给用户」带来的收尾倾向。
+_GENERAL_ADVICE_STYLE = (
+    "\n\n本条特别要求：资料情况由系统在正文结束后统一说明，正文不要提「知识库 / 检索 / 文献 / 条目」，"
+    "也不要写「资料来源 / 来源清单」、免责声明或引用编号；"
+    "不要用「换一个更具体的角度再问」「告诉我身高体重活动量」这类收尾。"
+    "正文控制在 2~4 段、250~400 字，只讲与问题直接相关的 2~3 条原则，不列清单、不堆无关的人群或检查建议。"
+)
+
+#: 正文结束后固定追加的说明：短、确定、与正文视觉分离（前端 Markdown 渲染成引用块）。
+_GENERAL_ADVICE_SUFFIX = "\n\n> 知识库暂未收录该主题，以上为通用营养常识，未引用资料。"
+
+
+def _general_advice_reply(
+    message: str, profile: dict | None, history: list[dict] | None
+) -> dict:
+    """知识库未覆盖：正文只给通用建议，未收录说明由确定性 suffix 承接。"""
+    constraints = _profile_constraints(profile)
+    fallback = (
+        "一般来说，日常饮食可以先把结构做好：蔬菜、全谷和豆类占住主要位置，"
+        "鱼蛋奶适量，红肉和加工肉少一些，油盐控制住。"
+        "能不能长期坚持，通常比短期吃得多严格更重要。"
+    )
+    narration = _llm_reply(
+        SYSTEM_INSTRUCTION + "\n" + _GENERAL_ADVICE_SYSTEM + _FMT + _QA_TONE
+        + _GENERAL_ADVICE_STYLE,
+        (f"{constraints}\n\n" if constraints else "") + f"问题：{message}",
+        fallback,
+        history,
+        temperature=0.6,
+    )
+    return {
+        "narration": narration,
+        "suffix": _GENERAL_ADVICE_SUFFIX,
+        "sources": [],
+        "blocks": [],
+    }
+
+
 def _explain_material(plan: dict) -> dict:
     """从当前方案抽取「为什么这样搭」的解释素材（只取后端/规则引擎给的数据，不自行计算）。"""
     meals = []
@@ -1029,7 +1095,7 @@ def _rag_diet_tip(profile: dict | None) -> tuple[str, str] | None:
         query = f"{_GOAL_LABEL.get(goal, '均衡饮食')} {topic}"
         r = bc.rag_query(query, 3)
         best_score = -1
-        for item in (r.get("items") or []):
+        for item in _rag_items(r):
             if str(item.get("kind") or "doc") != "doc":
                 continue
             title = str(item.get("title") or "")
@@ -1122,7 +1188,7 @@ def _goal_knowledge(profile: dict) -> str:
     }.get(goal, "均衡膳食 营养")
     try:
         r = bc.rag_query(query, 3)
-        material, _, _ = _rag_material(r.get("items", []), limit=3, query=query)
+        material, _, _ = _rag_material(_rag_items(r), limit=3, query=query)
         return material or ""
     except Exception:
         return ""
@@ -1143,7 +1209,9 @@ def _agent_system(profile: dict) -> str:
           "③ 区分「局部替换」与「整餐重生成」：只有当用户明确指明要替换当前餐卡中【已有的某道具体菜】（如「把燕麦碗换成…」「不要西兰花蒸蛋」）时才调用 replace_dish；只要「换成/改成」前面是餐次名（如「早餐换成…」「晚餐改成…」），或用户表达「某餐我想吃 X」「X 加/和/配 Y」想指定整顿组合，或当前餐卡只有 1 道菜却想改成多道菜时，一律调用 regenerate_slot 整餐重生成，禁止调用 replace_dish；"
           "④ 需要行动先调用工具，别凭空捏造方案内容；⑤ 数值只引用工具返回，绝不自行计算；"
           "⑥ 若用户询问你的能力范围或能否检索营养资料，必须如实说明你具备个性化配餐、方案微调、权威营养知识库检索（《中国居民膳食指南》《中国食物成分表》等）及膳食报告分析能力，严禁声称「没有文献/知识检索功能」；"
-          "⑦ 最终回复面向用户、结论先行、简洁自然，不要出现「工具」「调用」等内部字眼。"
+          "⑦ 最终回复面向用户、结论先行、简洁自然，不要出现「工具」「调用」等内部字眼；"
+          "⑧ 工具返回知识库未覆盖时，如实说明没有检索到专门资料，不得标注来源/引用编号或给出具体数值，"
+          "只能给一般性建议，并建议用户换一个更具体的食材、营养素或人群条件再问。"
     )
 
 
@@ -1565,10 +1633,15 @@ def _tool_exec(name: str, args: dict, ctx: dict, on_status=None) -> dict:
             on_status("正在检索营养知识")
         try:
             r = bc.rag_query(q, 5)
-            items = r.get("items", [])
+            items = _rag_items(r)
             content, _, _ = _rag_material(items, query=q)
         except Exception:
-            content = ""
+            items, content = [], ""
+        if not items:
+            return {"summary": (
+                "知识库未覆盖该问题。请如实告知用户没有检索到专门资料；"
+                "可以给一般性营养常识，但不要标注来源、引用编号或给出具体数值。"
+            )}
         if not content:
             return {"summary": "知识库暂未检索到足够依据，请如实告知用户无法查证，严禁编造来源或数值。"}
         return {"summary": f"已检索到以下权威营养资料（回答时请引用出处，不得编造）：\n{content}"}
@@ -2302,20 +2375,23 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
 
     if kind == "rag_qa":
         _st("正在检索营养知识")
+        method = ""
         try:
             r = bc.rag_query(message, 5)
-            items = r.get("items", [])
+            items = _rag_items(r)
             content, sources, docs = _rag_material(items, query=message)
         except Exception:
+            items = []
             content = ""
             sources = []
             docs = {}
 
+        # IMP-089：后端已过滤弱相关文档；reference/notice 例外，仍走正常回答。
+        if not items:
+            return _general_advice_reply(message, profile, history)
+
         if not content:
-            return {
-                "text": "知识库暂未检索到足够依据，我不会为这个问题编造来源。你可以换一个更具体的食材、营养素或人群条件再问。",
-                "blocks": [],
-            }
+            return _general_advice_reply(message, profile, history)
 
         constraints = _profile_constraints(profile)
         fallback = "已根据知识库检索结果整理回答。"
