@@ -315,15 +315,86 @@ try {
         if ((await nums.first().inputValue()) !== '26') throw new Error('全角数字未转半角')
         await nums.first().fill('') // 清回空值，继续验证五项必填拦截
 
+        const age = page.locator('.pf-field-age input').first()
+
+        // 非法字符：即时过滤 + 字段下方提示
+        await age.click()
+        await age.type('abc')
+        if ((await age.inputValue()) !== '') throw new Error('年龄非法字符未被过滤')
+        const illegal = await page.locator('.pf-field-age .field-error').innerText()
+        if (!/只能输入整数/.test(illegal)) throw new Error(`非法字符提示不符：${illegal}`)
+        await age.type('26')
+        if (await page.locator('.pf-field-age .field-error').count()) throw new Error('合法输入后提示未清除')
+
+        // 越界：失焦时给出具体范围
+        await age.fill('300')
+        await age.blur()
+        const range = await page.locator('.pf-field-age .field-error').innerText()
+        if (!/10–100/.test(range)) throw new Error(`年龄范围提示不符：${range}`)
+        await age.fill('26')
+        await age.blur()
+        if (await page.locator('.pf-field-age .field-error').count()) throw new Error('合法年龄未清除提示')
+
+        // 身高/体重最多一位小数
+        const height = page.locator('.pf-field-height input').first()
+        await height.fill('170.55')
+        if ((await height.inputValue()) !== '170.5') throw new Error('身高未限制为一位小数')
+        const heightErr = await page.locator('.pf-field-height .field-error').innerText()
+        if (!/最多一位小数/.test(heightErr)) throw new Error(`身高小数提示不符：${heightErr}`)
+        await height.fill('170.5')
+        await height.blur()
+        if (await page.locator('.pf-field-height .field-error').count()) throw new Error('合法身高未清除提示')
+        await height.fill('')
+
+        // 昵称字数计数
+        const nick = page.locator('.pf-field-name input').first()
+        await nick.fill('')
+        await nick.type('一二三四五六七八九十十一')
+        if ((await nick.inputValue()).length !== 10) throw new Error('昵称未按 10 字截断')
+        const nickCount = await page.locator('.pf-field-name .el-input__count').innerText()
+        if (!/10\s*\/\s*10/.test(nickCount)) throw new Error(`昵称计数不符：${nickCount}`)
+        await nick.fill('')
+
+        // 过敏原自定义项：重复 / 超长 / 成功添加
+        const allergy = page.locator('.pf-field-allergies')
+        await allergy.locator('.pill', { hasText: '花生' }).click()
+        await allergy.locator('.pill-add').click()
+        const pillInput = allergy.locator('.pill-input')
+        await pillInput.fill('花生')
+        await pillInput.press('Enter')
+        const dup = await allergy.locator('.allergy-error').innerText()
+        if (!/已在列表中/.test(dup)) throw new Error(`过敏原重复提示不符：${dup}`)
+        await pillInput.fill('')
+        await pillInput.pressSequentially('一二三四五六七八九十十一十二十三十四十五', { delay: 20 })
+        if ((await pillInput.inputValue()).length !== 12) throw new Error('自定义过敏原未按 12 字截断')
+        const capCount = await allergy.locator('.pill-count').innerText()
+        if (!/12\s*\/\s*12/.test(capCount)) throw new Error(`过敏原计数不符：${capCount}`)
+        await pillInput.fill('芝麻')
+        await pillInput.press('Enter')
+        if (await allergy.locator('.allergy-error').count()) throw new Error('过敏原成功添加后提示未清除')
+        if (!(await allergy.locator('.pill', { hasText: '芝麻' }).count())) throw new Error('自定义过敏原未加入')
+
+        // 保存：区分「没填」与「填错」
+        await age.fill('300')
         await page.locator('.el-dialog__footer button', { hasText: '保存' }).click()
         await page.waitForTimeout(400)
+        const mixed = await page.locator('.el-dialog .form-error').innerText()
+        if (!/请先补全/.test(mixed) || !/请检查：年龄/.test(mixed)) {
+          throw new Error(`汇总文案不符：${mixed}`)
+        }
+
+        await age.fill('')
+        await page.locator('.el-dialog__footer button', { hasText: '保存' }).click()
+        await page.waitForTimeout(400)
+        const missingOnly = await page.locator('.el-dialog .form-error').innerText()
+        if (/请检查/.test(missingOnly)) throw new Error(`空值不应被判为格式错误：${missingOnly}`)
         const hl = await page.locator('.el-dialog .pf-hl').count()
         if (hl !== 5) throw new Error(`应有 5 个核心字段高亮，实际 ${hl}`)
         const stillEdit = await page.locator('.el-dialog__title').innerText()
         if (stillEdit !== '编辑档案') throw new Error('保存未被拦截，弹窗已退出编辑态')
 
         await shot('15-profile-empty-validation.png')
-        ok('空档案 → 空白表单 → 保存被必填校验拦截', `高亮 ${hl} 项`)
+        ok('空档案 → 输入校验提示 → 保存区分缺失/填错', `高亮 ${hl} 项`)
       } catch (e) {
         fail('空档案建档回归', e)
       }

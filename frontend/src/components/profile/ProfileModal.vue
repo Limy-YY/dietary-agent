@@ -106,8 +106,14 @@
               <span v-else>{{ form.avatar || '🍃' }}</span>
             </div>
             <div class="pf-avatar-name-field">
-              <el-form-item label="昵称" style="margin-bottom: 4px">
-                <el-input v-model="form.name" maxlength="10" placeholder="怎么称呼你" />
+              <el-form-item label="昵称" class="pf-field pf-field-name" style="margin-bottom: 4px">
+                <el-input
+                  v-model="form.name"
+                  maxlength="10"
+                  show-word-limit
+                  placeholder="怎么称呼你"
+                  @blur="onNameBlur"
+                />
               </el-form-item>
               <div class="avatar-upload-tip">点击头像可上传图片，自动裁成圆形</div>
             </div>
@@ -117,7 +123,7 @@
 
         <el-row :gutter="12">
           <el-col :span="8">
-            <el-form-item label="性别" required :class="{ 'pf-hl': isHl('gender') }">
+            <el-form-item label="性别" required class="pf-field pf-field-gender" :class="{ 'pf-hl': isHl('gender') }">
               <el-select
                 v-model="form.gender"
                 placeholder="请选择性别"
@@ -131,19 +137,32 @@
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="年龄" required :class="{ 'pf-hl': isHl('age') }">
+            <el-form-item
+              label="年龄"
+              required
+              class="pf-field pf-field-age"
+              :class="{ 'pf-hl': isHl('age') }"
+              :error="fieldErrorText('age')"
+              :show-message="false"
+            >
               <!-- 用 text 输入而非 type=number：后者在中文输入法/全角数字下会吞键，且默认居中 -->
               <el-input
-                v-model="form.age"
+                :model-value="form.age"
                 inputmode="numeric"
                 placeholder="请输入年龄"
                 style="width: 100%"
-                @input="form.age = sanitizeNumber($event)"
+                :aria-invalid="fieldErrorText('age') ? 'true' : 'false'"
+                aria-describedby="age-field-error"
+                @input="(v) => onNumberInput('age', v)"
+                @blur="onNumberBlur('age')"
               />
+              <div v-if="fieldErrorText('age')" id="age-field-error" class="field-error" role="alert">
+                {{ fieldErrorText('age') }}
+              </div>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="健康目标" required :class="{ 'pf-hl': isHl('goal_code') }">
+            <el-form-item label="健康目标" required class="pf-field pf-field-goal" :class="{ 'pf-hl': isHl('goal_code') }">
               <el-select
                 v-model="form.goal_code"
                 placeholder="请选择健康目标"
@@ -159,27 +178,63 @@
 
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="身高（cm）" required :class="{ 'pf-hl': isHl('height_cm') }">
+            <el-form-item
+              label="身高（cm）"
+              required
+              class="pf-field pf-field-height"
+              :class="{ 'pf-hl': isHl('height_cm') }"
+              :error="fieldErrorText('height_cm')"
+              :show-message="false"
+            >
               <el-input
-                v-model="form.height_cm"
+                :model-value="form.height_cm"
                 class="pf-num-input"
                 inputmode="decimal"
                 placeholder="请输入身高"
                 style="width: 100%"
-                @input="form.height_cm = sanitizeNumber($event, { decimal: true })"
+                :aria-invalid="fieldErrorText('height_cm') ? 'true' : 'false'"
+                aria-describedby="height-field-error"
+                @input="(v) => onNumberInput('height_cm', v)"
+                @blur="onNumberBlur('height_cm')"
               />
+              <div
+                v-if="fieldErrorText('height_cm')"
+                id="height-field-error"
+                class="field-error"
+                role="alert"
+              >
+                {{ fieldErrorText('height_cm') }}
+              </div>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="体重（kg）" required :class="{ 'pf-hl': isHl('weight_kg') }">
+            <el-form-item
+              label="体重（kg）"
+              required
+              class="pf-field pf-field-weight"
+              :class="{ 'pf-hl': isHl('weight_kg') }"
+              :error="fieldErrorText('weight_kg')"
+              :show-message="false"
+            >
               <el-input
-                v-model="form.weight_kg"
+                :model-value="form.weight_kg"
                 class="pf-num-input"
                 inputmode="decimal"
                 placeholder="请输入体重"
                 style="width: 100%"
-                @input="form.weight_kg = sanitizeNumber($event, { decimal: true })"
+                :aria-invalid="fieldErrorText('weight_kg') ? 'true' : 'false'"
+                aria-describedby="weight-field-error"
+                @input="(v) => onNumberInput('weight_kg', v)"
+                @blur="onNumberBlur('weight_kg')"
               />
+              <div
+                v-if="fieldErrorText('weight_kg')"
+                id="weight-field-error"
+                class="field-error"
+                role="alert"
+              >
+                {{ fieldErrorText('weight_kg') }}
+              </div>
             </el-form-item>
           </el-col>
         </el-row>
@@ -211,13 +266,28 @@
           <div v-if="!conditionIds.length" class="cond-empty">疾病项目录加载中或为空，暂无法编辑疾病限制</div>
         </div>
 
-        <div class="pf-group" :class="{ 'pf-hl-group': isHl('allergies') }">
+        <div class="pf-group pf-field-allergies" :class="{ 'pf-hl-group': isHl('allergies') }">
           <span class="field-label">过敏原 / 忌口</span>
-          <PillGroup v-model="form.allergies" :options="ALLERGY_OPTIONS" allow-custom />
+          <PillGroup
+            v-model="form.allergies"
+            :options="ALLERGY_OPTIONS"
+            allow-custom
+            :max-length="12"
+            :max-count="10"
+            @invalid="onAllergyInvalid"
+          />
+          <div v-if="allergyError" class="field-error allergy-error" role="alert">
+            {{ allergyError }}
+          </div>
         </div>
       </el-form>
-      <div v-if="missingFields.length" class="form-error">
-        请先补全：{{ missingFields.map((f) => FIELD_LABELS[f]).join('、') }}
+      <div v-if="missingFields.length || invalidFields.length" class="form-error" role="alert">
+        <p v-if="missingFields.length" class="fe-line">
+          请先补全：{{ missingFields.map((f) => FIELD_LABELS[f]).join('、') }}
+        </p>
+        <p v-if="invalidFields.length" class="fe-line fe-invalid">
+          请检查：{{ invalidFields.map((f) => FIELD_LABELS[f]).join('、') }}
+        </p>
       </div>
       <div class="modal-note">
         带 * 的核心字段需填齐后才能保存；能量目标会根据你的身高、体重、年龄、性别与活动水平自动计算。
@@ -229,8 +299,17 @@
         <el-button v-if="profile.hasProfile" type="primary" @click="enterEdit">编辑档案</el-button>
       </div>
       <div v-else style="display: flex; justify-content: flex-end; gap: 10px">
-        <el-button @click="cancelEdit">取消</el-button>
-        <el-button type="primary" :loading="profile.saving" :disabled="!formReady" @click="save">保存</el-button>
+        <!-- mousedown.prevent：避免失焦校验先插入错误文案、把按钮顶走导致本次点击丢失 -->
+        <el-button @mousedown.prevent @click="cancelEdit">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="profile.saving"
+          :disabled="!formReady"
+          @mousedown.prevent
+          @click="save"
+        >
+          保存
+        </el-button>
       </div>
     </template>
   </el-dialog>
@@ -357,6 +436,10 @@ const backup = ref(null)
 const formReady = ref(false)
 // 只有用户点过保存后才显示缺失高亮，避免一打开就飘红
 const attemptedSave = ref(false)
+// 失焦/保存后才做范围校验；输入中含被过滤字符时即时提示
+const touchedFields = reactive({})
+const rejectedFields = reactive({})
+const allergyError = ref('')
 
 function emptyConditions() {
   const out = {}
@@ -366,8 +449,16 @@ function emptyConditions() {
   return out
 }
 
+/** 清空即时校验反馈，不碰表单值 */
+function resetFieldFeedback() {
+  Object.keys(touchedFields).forEach((k) => delete touchedFields[k])
+  Object.keys(rejectedFields).forEach((k) => delete rejectedFields[k])
+  allergyError.value = ''
+}
+
 /** 表单回到空白态：核心字段一律 null，不预填任何数值 */
 function resetForm() {
+  resetFieldFeedback()
   form.name = ''
   form.avatar = ''
   form.gender = null
@@ -388,19 +479,51 @@ function numOrNull(v) {
 }
 
 /**
- * 数字输入净化：全角数字转半角，只保留数字与（可选）一个小数点。
+ * 数字输入净化：全角数字转半角；decimal 字段只保留一个小数点，且最多 `decimals` 位小数。
  * 不用 el-input-number 的原因：它渲染 type=number，中文输入法/全角数字下可能吞键。
+ * rejected 表示本次输入里确实有被过滤/截断的内容（全角转半角不算），用于即时提示。
  */
-function sanitizeNumber(value, { decimal = false } = {}) {
-  let s = String(value ?? '')
+function sanitizeNumber(value, { decimal = false, decimals = 1 } = {}) {
+  const raw = String(value ?? '')
+  const normalized = raw
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
     .replace(/．/g, '.')
-  s = s.replace(decimal ? /[^\d.]/g : /\D/g, '')
+  let s = normalized.replace(decimal ? /[^\d.]/g : /\D/g, '')
   if (decimal) {
     const dot = s.indexOf('.')
-    if (dot >= 0) s = s.slice(0, dot + 1) + s.slice(dot + 1).replace(/\./g, '')
+    if (dot >= 0) {
+      const fraction = s.slice(dot + 1).replace(/\./g, '').slice(0, decimals)
+      s = s.slice(0, dot + 1) + fraction
+    }
   }
-  return s
+  return { value: s, rejected: s !== normalized }
+}
+
+const NUM_DECIMAL = { age: false, height_cm: true, weight_kg: true }
+
+/** 输入时：过滤非法字符并即时提示；不做范围判断，避免打字途中闪烁 */
+function onNumberInput(field, raw) {
+  const { value, rejected } = sanitizeNumber(raw, { decimal: NUM_DECIMAL[field] })
+  form[field] = value
+  delete touchedFields[field]
+  if (rejected) rejectedFields[field] = true
+  else delete rejectedFields[field]
+}
+
+/** 失焦：去掉尾部孤立的「.」，并开始做范围/格式校验 */
+function onNumberBlur(field) {
+  if (/\.$/.test(String(form[field] ?? ''))) form[field] = String(form[field]).slice(0, -1)
+  touchedFields[field] = true
+  delete rejectedFields[field]
+}
+
+/** 昵称失焦时去掉首尾空格；纯空格视为未填写（昵称非必填） */
+function onNameBlur() {
+  form.name = String(form.name || '').trim()
+}
+
+function onAllergyInvalid(message) {
+  allergyError.value = message || ''
 }
 
 /** 空列表或含「无」→ 回显为 ['无']，与后端「空数组=无限制」口径对齐，保证编辑态能看到选中态 */
@@ -524,6 +647,7 @@ function cropAvatar(file) {
 
 function cancelEdit() {
   attemptedSave.value = false
+  resetFieldFeedback()
   const b = backup.value
   if (b) {
     Object.assign(form, {
@@ -541,22 +665,54 @@ function cancelEdit() {
 function onClosed() {
   attemptedSave.value = false
   formReady.value = false
+  resetFieldFeedback()
 }
 
-/** 核心字段是否非法（空值或越界）；规则与后端 ProfileUpsertRequest 保持一致 */
-function fieldInvalid(field) {
+/** 字段是否处于「未填」状态（0 视为已填但越界，不做假兜底） */
+function fieldEmpty(field) {
   if (field === 'gender') return form.gender !== '男' && form.gender !== '女'
   if (field === 'goal_code') return !GOAL_OPTIONS.some((g) => g.value === form.goal_code)
-  if (form[field] == null || form[field] === '') return true
-  const n = Number(form[field])
-  if (field === 'age') return !Number.isInteger(n) || n < 10 || n > 100
-  if (field === 'height_cm') return !Number.isFinite(n) || n < 120 || n > 220
-  if (field === 'weight_kg') return !Number.isFinite(n) || n < 30 || n > 200
-  return false
+  return form[field] == null || form[field] === ''
+}
+
+/** 已填但不合法时的字段级文案；空字段返回 ''（缺失由 missingFields 单独处理） */
+function fieldIssue(field) {
+  if (fieldEmpty(field)) return ''
+  if (field === 'age') {
+    const n = Number(form.age)
+    if (!Number.isInteger(n)) return '年龄需为整数（10–100）'
+    if (n < 10 || n > 100) return '年龄需在 10–100 之间'
+    return ''
+  }
+  if (field === 'height_cm') {
+    const n = Number(form.height_cm)
+    if (!Number.isFinite(n)) return '请输入有效身高'
+    if (n < 120 || n > 220) return '身高需在 120–220 之间'
+    return ''
+  }
+  if (field === 'weight_kg') {
+    const n = Number(form.weight_kg)
+    if (!Number.isFinite(n)) return '请输入有效体重'
+    if (n < 30 || n > 200) return '体重需在 30–200 之间'
+    return ''
+  }
+  return ''
+}
+
+/** 字段下方即时文案：非法字符优先，其次失焦后的范围/格式错误 */
+function fieldErrorText(field) {
+  if (rejectedFields[field]) {
+    return field === 'age' ? '年龄只能输入整数' : '只能输入数字（最多一位小数）'
+  }
+  if (touchedFields[field]) return fieldIssue(field)
+  return ''
 }
 
 const missingFields = computed(() =>
-  attemptedSave.value ? CORE_FIELDS.filter(fieldInvalid) : []
+  attemptedSave.value ? CORE_FIELDS.filter(fieldEmpty) : []
+)
+const invalidFields = computed(() =>
+  attemptedSave.value ? CORE_FIELDS.filter((f) => !fieldEmpty(f) && fieldIssue(f)) : []
 )
 const isHl = (field) => highlightFields.value.has(field) || missingFields.value.includes(field)
 
@@ -568,9 +724,20 @@ async function save() {
     return
   }
   attemptedSave.value = true
-  const bad = CORE_FIELDS.filter(fieldInvalid)
-  if (bad.length) {
-    ElMessage.warning(`请先补全：${bad.map((f) => FIELD_LABELS[f]).join('、')}`)
+  // 保存等于对全部核心字段做一次失焦校验
+  CORE_FIELDS.forEach((f) => {
+    touchedFields[f] = true
+  })
+  Object.keys(rejectedFields).forEach((k) => delete rejectedFields[k])
+  allergyError.value = ''
+
+  const missing = CORE_FIELDS.filter(fieldEmpty)
+  const invalid = CORE_FIELDS.filter((f) => !fieldEmpty(f) && fieldIssue(f))
+  if (missing.length || invalid.length) {
+    const parts = []
+    if (missing.length) parts.push(`请先补全：${missing.map((f) => FIELD_LABELS[f]).join('、')}`)
+    if (invalid.length) parts.push(`请检查：${invalid.map((f) => FIELD_LABELS[f]).join('、')}`)
+    ElMessage.warning(parts.join('；'))
     return
   }
   const payload = {
@@ -594,6 +761,7 @@ async function save() {
     await profile.save(payload)
     ElMessage.success('档案已保存')
     attemptedSave.value = false
+    resetFieldFeedback()
     backup.value = fillForm()
     mode.value = 'view'
   } catch (e) {
@@ -678,12 +846,24 @@ onMounted(loadConditionCatalog)
   color: #e8942c;
   font-weight: 600;
 }
-/* 缺失字段的输入框也描边提示，避免只高亮标签 */
-.pf-hl :deep(.el-input__wrapper),
-.pf-hl :deep(.el-select__wrapper),
+/* 缺失字段的输入框也描边提示，避免只高亮标签；红色错误态优先于橙色待补 */
+.pf-hl:not(.is-error) :deep(.el-input__wrapper),
+.pf-hl:not(.is-error) :deep(.el-select__wrapper),
 .pf-hl-group :deep(.el-input__wrapper),
 .pf-hl-group :deep(.el-select__wrapper) {
   box-shadow: 0 0 0 1px #e8942c inset;
+}
+
+.field-error {
+  width: 100%;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #d14343;
+}
+
+.allergy-error {
+  margin-top: 6px;
 }
 
 .field-hint {
@@ -712,6 +892,13 @@ onMounted(loadConditionCatalog)
   color: #b26a12;
   font-size: 13px;
   line-height: 1.5;
+}
+.form-error .fe-line {
+  margin: 0;
+}
+.form-error .fe-invalid {
+  margin-top: 4px;
+  color: #c0392b;
 }
 
 .cond-empty {
