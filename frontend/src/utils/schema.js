@@ -73,6 +73,37 @@ function normalizeDeficiency(raw) {
   return { items, note }
 }
 
+/** 营养提示引用来源归一化：优先 references[]，兼容旧 source 字符串 + source_url */
+function normalizeTipReferences(t) {
+  const raw = arr(pick(t, 'references'))
+  const refs = raw
+    .map((r) => {
+      if (typeof r === 'string') {
+        const label = r.trim()
+        return label ? { label, title: '', url: '' } : null
+      }
+      if (!r || typeof r !== 'object') return null
+      const label = str(pick(r, 'label', 'name', 'source'), '').trim()
+      if (!label) return null
+      return {
+        label,
+        title: str(pick(r, 'title', 'description'), ''),
+        url: str(pick(r, 'url', 'source_url'), '')
+      }
+    })
+    .filter(Boolean)
+  if (refs.length) return refs
+  const source = str(pick(t, 'source', 'source_name'), '')
+  if (!source) return []
+  const url = str(pick(t, 'source_url'), '')
+  const parts = source.split('/').map((s) => s.trim()).filter(Boolean)
+  return parts.map((label, i) => ({
+    label,
+    title: '',
+    url: i === parts.length - 1 ? url : ''
+  }))
+}
+
 /** F9/B2：营养提示归一化。兼容旧字符串数组与 {title,text,source}；保留 function/deficiency/sources 结构化分段，text 作兜底 */
 export function normalizeNutritionTips(list) {
   return arr(list)
@@ -80,7 +111,7 @@ export function normalizeNutritionTips(list) {
       if (t == null) return null
       if (typeof t === 'string') {
         const text = t.trim()
-        return text ? { title: '', headline: '', text, source: '', function: [], deficiency: { items: [], note: '' }, sources: [], status: '', coverage_pct: null, daily_amount: null, reference_value: null, unit: '' } : null
+        return text ? { title: '', headline: '', text, source: '', source_url: '', references: [], function: [], deficiency: { items: [], note: '' }, sources: [], food_sources: [], status: '', coverage_pct: null, daily_amount: null, reference_value: null, reference_type: '', age_group: '', unit: '' } : null
       }
       const title = str(pick(t, 'title', 'nutrient', 'name', 'name_zh'), '')
       const headline = str(pick(t, 'headline'), '')
@@ -88,21 +119,26 @@ export function normalizeNutritionTips(list) {
       const source = str(pick(t, 'source', 'source_name'), '')
       const fn = arr(pick(t, 'function')).map((x) => str(x)).filter(Boolean)
       const deficiency = normalizeDeficiency(pick(t, 'deficiency'))
-      const sources = arr(pick(t, 'sources')).map((x) => str(x)).filter(Boolean)
-      const structured = fn.length || deficiency.items.length || deficiency.note || sources.length
+      const foodSources = arr(pick(t, 'food_sources', 'sources')).map((x) => str(x)).filter(Boolean)
+      const structured = fn.length || deficiency.items.length || deficiency.note || foodSources.length
       if (!text && !headline && !structured) return null
       return {
         title,
         headline,
         text,
         source,
+        source_url: str(pick(t, 'source_url'), ''),
+        references: normalizeTipReferences(t),
         function: fn,
         deficiency,
-        sources,
+        sources: foodSources,
+        food_sources: foodSources,
         status: str(pick(t, 'status'), ''),
         coverage_pct: numOrNull(pick(t, 'coverage_pct')),
         daily_amount: numOrNull(pick(t, 'daily_amount')),
         reference_value: numOrNull(pick(t, 'reference_value')),
+        reference_type: str(pick(t, 'reference_type'), ''),
+        age_group: str(pick(t, 'age_group'), ''),
         unit: str(pick(t, 'unit'), '')
       }
     })

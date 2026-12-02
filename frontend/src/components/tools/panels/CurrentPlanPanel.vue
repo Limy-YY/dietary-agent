@@ -94,17 +94,33 @@
                 <dt class="pt-label">缺乏后果</dt>
                 <dd class="pt-value">{{ deficiencyText(t) }}</dd>
               </div>
-              <div v-if="t.sources.length" class="pt-field">
+              <div v-if="t.food_sources && t.food_sources.length" class="pt-field">
                 <dt class="pt-label">富含来源</dt>
                 <dd class="pt-value">
-                  <span v-for="(s, si) in t.sources" :key="si" class="pt-chip">{{ s }}</span>
+                  <span v-for="(s, si) in t.food_sources" :key="si" class="pt-chip">{{ s }}</span>
                 </dd>
               </div>
             </dl>
             <div v-if="!hasStructured(t) && t.text" class="pt-row pt-text">{{ t.text }}</div>
-            <div v-if="t.source" class="pt-source">（{{ t.source }}）</div>
+            <div v-if="t.references && t.references.length" class="pt-field pt-refs">
+              <span class="pt-label">参考来源</span>
+              <span class="pt-value pt-ref-list">
+                <template v-for="(r, ri) in t.references" :key="'ref' + ri">
+                  <a
+                    v-if="r.url"
+                    class="pt-ref"
+                    :href="r.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    :title="r.title || r.label"
+                  >{{ r.label }}<span class="pt-ref-arrow" aria-hidden="true">↗</span></a>
+                  <span v-else class="pt-ref" :title="r.title || r.label">{{ r.label }}</span>
+                </template>
+              </span>
+            </div>
           </li>
         </ul>
+        <div v-if="referenceLegend" class="pt-legend">{{ referenceLegend }}</div>
       </div>
 
       <div v-if="plan.data_quality_notes.length" class="plan-data-notes">
@@ -172,7 +188,17 @@ const isFocused = computed(() => Boolean(plan.value?.plan_id && plan.value.plan_
 const tips = computed(() => {
   const rich = plan.value?.nutrition_tips || []
   if (rich.length) return rich
-  return (plan.value?.reference_hints || []).map((h) => ({ title: '', headline: '', text: h, source: '', function: [], deficiency: { items: [], note: '' }, sources: [], status: '' }))
+  return (plan.value?.reference_hints || []).map((h) => ({ title: '', headline: '', text: h, source: '', source_url: '', references: [], function: [], deficiency: { items: [], note: '' }, sources: [], food_sources: [], status: '', reference_type: '', age_group: '' }))
+})
+
+// 参考量缩写图例：只在出现 RNI/AI 时显示
+const referenceLegend = computed(() => {
+  const types = []
+  for (const t of tips.value) {
+    const rt = String(t.reference_type || '').trim()
+    if ((rt === 'RNI' || rt === 'AI') && !types.includes(rt)) types.push(rt)
+  }
+  return types.map((r) => `${r}＝${r === 'RNI' ? '推荐摄入量' : '适宜摄入量'}`).join('；')
 })
 
 function deficiencyText(t) {
@@ -181,7 +207,7 @@ function deficiencyText(t) {
 }
 
 function hasStructured(t) {
-  return Boolean(t.function.length || deficiencyText(t) || t.sources.length)
+  return Boolean(t.function.length || deficiencyText(t) || (t.food_sources && t.food_sources.length))
 }
 
 function statusClass(status) {
@@ -512,6 +538,7 @@ watch(() => panel.focusPlanId, () => load())
 
 .pt-headline {
   color: var(--text-main, #333);
+  font-variant-numeric: tabular-nums;
 }
 
 .pt-label {
@@ -533,9 +560,47 @@ watch(() => panel.focusPlanId, () => load())
   color: var(--text-main, #333);
 }
 
-.pt-source {
-  margin-top: 2px;
+/* 参考来源：复用字段行两列网格，与上方正文列对齐；chip 视觉对齐对话区引用 */
+.pt-refs {
+  margin-top: 6px;
+}
+
+.pt-ref-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.pt-ref {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 7px;
+  border: 1px solid var(--border-soft, #e5e7eb);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--text-sub, #7a7a7a);
+  font-size: 11px;
+  line-height: 1.6;
+  text-decoration: none;
+}
+
+a.pt-ref:hover {
+  border-color: var(--brand-medium, #dce8df);
+  background: #f7faf8;
+  color: var(--brand-hover, #3d6a4b);
+}
+
+.pt-ref-arrow {
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.pt-legend {
+  margin-top: 6px;
   color: var(--text-sub, #9a9a9a);
+  font-size: 10.5px;
 }
 
 /* 数据说明：中性脚注，默认折叠，与上方「营养提示」分开，不放人话依据里 */

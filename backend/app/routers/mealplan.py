@@ -514,6 +514,11 @@ _TIP_MICRO_KEYS = ("calcium", "iron", "zinc", "vitamin_a", "vitamin_b1", "vitami
 _TIP_MAX_ITEMS = 3
 _TIP_DEFAULT_AGE_GROUP = "18-29"
 _TIP_SOURCE_LABEL = "DRIs 2023"
+_TIP_DRIS_REFERENCE = {
+    "label": "DRIs 2023",
+    "title": "中国营养学会《中国居民膳食营养素参考摄入量（2023版）》",
+    "url": None,
+}
 
 
 def _tip_age_group(age) -> str:
@@ -551,6 +556,102 @@ def _tip_status(coverage: float, scope_ratio: float) -> str:
     if coverage < 1.1:
         return "接近参考量"
     return "已覆盖"
+
+
+def _fmt_num(value) -> str:
+    """展示用数值：最多一位小数，去掉无意义的 .0；缺失/非法返回空串。"""
+    if value is None or value == "":
+        return ""
+    try:
+        num = round(float(value), 1)
+    except (TypeError, ValueError):
+        return ""
+    text = f"{num:.1f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _tip_metrics_text(item: dict) -> str:
+    """由结构化字段拼数值摘要；字段不全时返回空串，调用方回退旧 headline。"""
+    daily = _fmt_num(item.get("daily_amount"))
+    reference = _fmt_num(item.get("reference_value"))
+    reference_type = str(item.get("reference_type") or "").strip()
+    age_group = str(item.get("age_group") or "").strip()
+    unit = str(item.get("unit") or "").strip()
+    if not (daily and reference and reference_type and age_group):
+        return ""
+    unit_text = f" {unit}" if unit else ""
+    return f"方案日均约 {daily}{unit_text}，{age_group} 岁 {reference_type} {reference}{unit_text}"
+
+
+def _tip_scope_extras(item: dict) -> list[str]:
+    """缺估算餐次 / 只排部分餐次时的可信度说明。"""
+    extras: list[str] = []
+    try:
+        missing = int(item.get("missing_slots") or 0)
+    except (TypeError, ValueError):
+        missing = 0
+    if missing:
+        extras.append(f"{missing} 个餐次缺估算，未按 0 计")
+    try:
+        ratio = float(item.get("scope_ratio"))
+    except (TypeError, ValueError):
+        ratio = None
+    if ratio is not None and ratio < 0.8:
+        extras.append(
+            f"本方案餐次目标热量约占全天 {round(ratio * 100)}%，"
+            "日均不代表全天摄入，缺口需其余餐次补足"
+        )
+    return extras
+
+
+def _tip_references(item: dict) -> list[dict]:
+    """结构化引用来源；兼容旧版 source 字符串（如「DRIs 2023 / NIH ODS」）。"""
+    raw = item.get("references")
+    if isinstance(raw, list) and raw:
+        refs: list[dict] = []
+        for row in raw:
+            if isinstance(row, str):
+                label = row.strip()
+                if label:
+                    refs.append({"label": label, "title": "", "url": None})
+                continue
+            if not isinstance(row, dict):
+                continue
+            label = str(row.get("label") or row.get("name") or row.get("source") or "").strip()
+            if not label:
+                continue
+            refs.append(
+                {
+                    "label": label,
+                    "title": str(row.get("title") or "").strip(),
+                    "url": str(row.get("url") or row.get("source_url") or "").strip() or None,
+                }
+            )
+        if refs:
+            return refs
+    source = str(item.get("source") or "").strip()
+    if not source:
+        return []
+    url = str(item.get("source_url") or "").strip() or None
+    name_zh = str(item.get("name_zh") or item.get("title") or "").strip()
+    parts = [part.strip() for part in source.split("/") if part.strip()]
+    refs = []
+    for i, label in enumerate(parts):
+        is_nih = label.upper().startswith("NIH")
+        if is_nih and name_zh:
+            title = f"NIH ODS · {name_zh}"
+        elif label == _TIP_SOURCE_LABEL:
+            title = _TIP_DRIS_REFERENCE["title"]
+        else:
+            title = ""
+        refs.append(
+            {
+                "label": label,
+                "title": title,
+                "url": url if i == len(parts) - 1 else None,
+            }
+        )
+    return refs
 
 
 def _tip_payload(value) -> dict:
@@ -595,7 +696,7 @@ def _tip_prose(tip: dict) -> str:
     body = "；".join(manifestations) or interp
     if body:
         parts.append("缺乏后果：" + body)
-    src = _clean(tip.get("sources"), 3)
+    src = _clean(tip.get("food_sources") or tip.get("sources"), 3)
     if src:
         parts.append("富含来源：" + "、".join(src))
     return "。".join(parts)
@@ -611,7 +712,9 @@ def _normalize_tips_for_ui(raw) -> list[dict]:
         if isinstance(tip, str):
             text = tip.strip()
             if text:
-                items.append({"title": "", "text": text, "source": _TIP_SOURCE_LABEL})
+                item = {"title": "", "text": text, "source": _TIP_SOURCE_LABEL, "food_sources": []}
+                item["references"] = _tip_references(item)
+                items.append(item)
             continue
         if not isinstance(tip, dict):
             continue
@@ -636,6 +739,10 @@ def _normalize_tips_for_ui(raw) -> list[dict]:
                         headline = headline.replace(needle, "", 1)
                         break
             item["headline"] = headline.strip()
+        # 结构化字段齐全时按新口径重拼摘要，顺带修正旧数据的「100.0mg」与无空格单位
+        metrics = _tip_metrics_text(item)
+        if metrics:
+            item["headline"] = "；".join([metrics, *_tip_scope_extras(item)])
         if not str(item.get("text") or "").strip():
             base = str(item.get("headline") or "").strip()
             if base and item["title"] and base.startswith(item["title"]):
@@ -644,6 +751,11 @@ def _normalize_tips_for_ui(raw) -> list[dict]:
             item["text"] = f"{base}。{prose}" if (base and prose) else (base or prose)
         if not str(item.get("source") or "").strip():
             item["source"] = _TIP_SOURCE_LABEL
+        # 旧字段 sources 兼作食物来源；读取时统一为新名 food_sources
+        if not isinstance(item.get("food_sources"), list) or not item.get("food_sources"):
+            item["food_sources"] = list(item.get("sources") or [])
+        item.pop("sources", None)
+        item["references"] = _tip_references(item)
         if str(item.get("text") or "").strip():
             items.append(item)
     return items
@@ -751,6 +863,20 @@ def _build_nutrition_tips(db: Session, plan: MealPlan) -> list[dict]:
         tip_source = reviewed_tip.get("source")
         name_zh = (getattr(info, "name_zh", None) or key)
         unit = getattr(info, "unit", None) or ""
+        references = [dict(_TIP_DRIS_REFERENCE)]
+        if tip_source:
+            source_label = str(tip_source).strip()
+            references.append(
+                {
+                    "label": source_label,
+                    "title": (
+                        f"NIH ODS · {name_zh}"
+                        if "nih" in source_label.lower()
+                        else source_label
+                    ),
+                    "url": reviewed_tip.get("source_url") or None,
+                }
+            )
         items.append(
             {
                 "nutrient_id": key,
@@ -767,9 +893,10 @@ def _build_nutrition_tips(db: Session, plan: MealPlan) -> list[dict]:
                 "missing_slots": missing[key],
                 "function": list(prose.get("function") or []),
                 "deficiency": prose.get("deficiency") or {},
-                "sources": list(prose.get("sources") or []),
+                "food_sources": list(prose.get("sources") or []),
                 "source": f"{_TIP_SOURCE_LABEL} / {tip_source}" if tip_source else _TIP_SOURCE_LABEL,
                 "source_url": reviewed_tip.get("source_url"),
+                "references": references,
             }
         )
 
@@ -779,18 +906,8 @@ def _build_nutrition_tips(db: Session, plan: MealPlan) -> list[dict]:
         tip.pop("coverage", None)
         status = _tip_status(tip["coverage_pct"] / 100, scope_ratio)
         tip["status"] = status
-        metrics = (
-            f"方案日均约 {tip['daily_amount']}{tip['unit']}，"
-            f"{age_group} 岁 {tip['reference_type']} {tip['reference_value']}{tip['unit']}"
-        )
-        extras: list[str] = []
-        if tip["missing_slots"]:
-            extras.append(f"{tip['missing_slots']} 个餐次缺估算，未按 0 计")
-        if scope_ratio < 0.8:
-            extras.append(
-                f"本方案餐次目标热量约占全天 {round(scope_ratio * 100)}%，"
-                "日均不代表全天摄入，缺口需其余餐次补足"
-            )
+        metrics = _tip_metrics_text(tip)
+        extras = _tip_scope_extras(tip)
         # 面板摘要只留数值：名称由卡片标题表达、状态由胶囊表达，避免同一信息重复三次
         tip["headline"] = "；".join([metrics, *extras]) if extras else metrics
         body = metrics + f"，{status}"

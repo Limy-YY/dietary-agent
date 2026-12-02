@@ -820,3 +820,12 @@
   1. `_build_nutrition_tips` 的 headline 只保留数值摘要，不再拼名称与状态；`_normalize_tips_for_ui` 读取时剥离存量 headline 的「名称：」前缀与「，状态」后缀，旧方案免重新生成。
   2. 前端三要素改为 `<dl>/<dt>/<dd>` + `display: grid; grid-template-columns: 60px 1fr`，正文与来源 chip 都放进右列，换行自动对齐；mock 数据的 headline 同步为新格式。
 - **验证**：`py_compile` 通过；`npm run build` 通过；mock 模式真实渲染当前规划面板，实测 headline 为「方案日均约 456mg，18 岁以上 RNI 800mg」，三行字段 grid 列为 `60px / 208px`，长文本与 chip 换行均对齐到右列；后端单测三种输入（旧格式、部分覆盖、新格式）清洗结果正确。
+
+## BUG-072 · 营养提示「参考来源」行未与字段正文列对齐
+
+- **现象**：参考来源标签与上方字段左边缘对齐，但后面的来源 chip 起点明显比「作用 / 缺乏后果 / 富含来源」的正文列更靠左；chip 换行时也会回到容器最左。
+- **层面**：前端面板（`frontend/src/components/tools/panels/CurrentPlanPanel.vue`）。
+- **根因**：「参考来源」行在 `<dl class="pt-fields">` 之外，另用 `.pt-refs { display: flex; gap: 6px }`；chip 起点由标签文字宽度（11px × 4 ≈ 44px）+ 6px 决定，约 50px，而字段行正文列固定为 `60px + 8px = 68px`。标签字号 11px 也与字段标签 12px 不一致。
+- **状态**：已修（2026-12-02）。
+- **修复**：参考来源行复用 `.pt-field`（同一 `grid-template-columns: 60px 1fr`），标签改用 `.pt-label`，chip 包进 `.pt-value.pt-ref-list`；`.pt-refs` 只保留 `margin-top`，删除独立的 flex 与 `.pt-refs-label`。
+- **验证**：mock 模式真实渲染实测四行标签 left 均为 1069px、正文列 left 均为 1137px，grid 为 `60px / 208px`；`npm run build` 通过。

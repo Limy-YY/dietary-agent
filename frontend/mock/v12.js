@@ -155,24 +155,38 @@ export function planToCurrentPlan(card) {
     nutrition_tips: [
       {
         title: '钙',
-        headline: '方案日均约 456mg，18 岁以上 RNI 800mg',
+        headline: '方案日均约 456 mg，18 岁以上 RNI 800 mg',
         status: '低于参考量',
         coverage_pct: 57.5,
+        reference_type: 'RNI',
+        age_group: '18 岁以上',
         function: ['维持骨骼和牙齿健康', '参与肌肉收缩与神经传导'],
         deficiency: { possible_manifestations: ['骨量流失风险增加', '长期不足可能影响骨密度'], interpretation: '' },
-        sources: ['牛奶', '豆制品', '深绿色蔬菜', '小鱼虾'],
-        source: 'DRIs 2023',
+        food_sources: ['牛奶', '豆制品', '深绿色蔬菜', '小鱼虾'],
+        source: 'DRIs 2023 / NIH ODS',
+        source_url: 'https://ods.od.nih.gov/factsheets/Calcium-HealthProfessional/',
+        references: [
+          { label: 'DRIs 2023', title: '中国营养学会《中国居民膳食营养素参考摄入量（2023版）》', url: null },
+          { label: 'NIH ODS', title: 'NIH ODS · 钙', url: 'https://ods.od.nih.gov/factsheets/Calcium-HealthProfessional/' }
+        ],
         text: ''
       },
       {
         title: '维生素B2',
-        headline: '方案日均约 0.9mg，18 岁以上 RNI 1.2mg',
+        headline: '方案日均约 0.9 mg，18 岁以上 RNI 1.2 mg',
         status: '接近参考量',
         coverage_pct: 75,
+        reference_type: 'RNI',
+        age_group: '18 岁以上',
         function: ['参与能量代谢', '维持皮肤与黏膜健康'],
         deficiency: { possible_manifestations: ['口角炎', '舌炎'], interpretation: '' },
-        sources: ['奶类', '蛋类', '动物肝脏', '绿叶菜'],
-        source: 'DRIs 2023',
+        food_sources: ['奶类', '蛋类', '动物肝脏', '绿叶菜'],
+        source: 'DRIs 2023 / NIH ODS',
+        source_url: 'https://ods.od.nih.gov/factsheets/Riboflavin-HealthProfessional/',
+        references: [
+          { label: 'DRIs 2023', title: '中国营养学会《中国居民膳食营养素参考摄入量（2023版）》', url: null },
+          { label: 'NIH ODS', title: 'NIH ODS · 维生素B2', url: 'https://ods.od.nih.gov/factsheets/Riboflavin-HealthProfessional/' }
+        ],
         text: ''
       }
     ],
