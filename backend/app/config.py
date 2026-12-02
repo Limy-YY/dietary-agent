@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     AGENT_BASE_URL: str = "http://127.0.0.1:8001"
     AGENT_TIMEOUT_S: float = 60.0
 
+    # 真实账号体系（用户名 + 密码）
+    # 记住我：登录勾选后签发更长有效期的 token（默认 7 天）；普通登录用 TOKEN_EXPIRE_MINUTES（24h）
+    REMEMBER_TOKEN_EXPIRE_MINUTES: int = 10080
+    # 游客体验：登录页一键创建临时访客账号（app.user_account.is_guest=true，无密码）
+    GUEST_LOGIN_ENABLED: bool = True
+
     @property
     def jwt_secret_is_weak(self) -> bool:
         """占位串（含 .env.example 的 <random-secret>）或长度不足 32 字节，视为弱密钥。"""

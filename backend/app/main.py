@@ -15,6 +15,7 @@ from app.core.errors import BizCode, BizError
 from app.core.response import ApiResponse
 from app.routers import (
     agent,
+    auth,
     calc,
     chat,
     conditions,
@@ -43,6 +44,7 @@ app = FastAPI(
 )
 
 app.include_router(health.router, prefix="/api")
+app.include_router(auth.router, prefix="/api")
 app.include_router(ingredients.router, prefix="/api")
 app.include_router(dishes.router, prefix="/api")
 app.include_router(calc.router, prefix="/api")

@@ -90,22 +90,21 @@ npm run dev
 
 > 前端默认已接真实后端（[frontend/.env.development](frontend/.env.development) `VITE_USE_MOCK=false` + `VITE_API_BASE=http://127.0.0.1:8000`）；不装后端时可改回 `true` 走内置 Mock。
 
-### 鉴权
+### 账号与鉴权
 
-接口无登录端点，JWT 由 `backend/.env` 的 `JWT_SECRET` 离线签发。离线签发 token（Windows）：
+前端 `/login` 提供**注册 / 登录 / 游客体验**；登录后 token 写入 `localStorage.sz_token`，所有业务接口带 `Authorization: Bearer <token>`，`user_id` 由 token 注入。
 
-```bat
-cd backend
-..\.venv\Scripts\python.exe -c "from app.core.security import create_access_token; print(create_access_token('demo-user', 1440))"
-```
+| 接口 | 说明 |
+|---|---|
+| POST `/api/auth/register` | 用户名 + 密码注册，返回 `{token, user}` |
+| POST `/api/auth/login` | 用户名 + 密码登录，`remember=true` 延长到 7 天 |
+| POST `/api/auth/guest` | 游客体验：创建临时访客账号（无密码，仅当前浏览器 token 可用） |
+| GET `/api/auth/me` | 当前账号信息 |
+| POST `/api/auth/logout` | 无状态登出（前端清 token） |
 
-浏览器控制台注入后刷新即可：
+账号表为 `app.user_account`（迁移见 [database/68_用户账号.sql](database/68_用户账号.sql)），密码用 scrypt 哈希。
 
-```js
-localStorage.setItem('sz_token', '<token>')
-```
-
-除 `/api/health` 外，所有业务接口带 `Authorization: Bearer <token>`，`user_id` 由 token 注入
+> 旧版「离线签发 JWT + 手动注入 localStorage」的方式已废弃；旧 token 可通过 `/api/auth/me` 识别并回到登录页。
 
 ## 作业材料（docs/）
 

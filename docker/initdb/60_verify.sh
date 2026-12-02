@@ -10,6 +10,10 @@ meal_plan_cols=$(psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT str
 echo "[initdb 60] app.meal_plan cols: ${meal_plan_cols}"
 case "$meal_plan_cols" in *is_executed*) ;; *) echo "[initdb 60] ASSERT FAIL: app.meal_plan.is_executed 缺失（37 未执行）"; exit 1 ;; esac
 case "$meal_plan_cols" in *nutrition_tips*) ;; *) echo "[initdb 60] ASSERT FAIL: app.meal_plan.nutrition_tips 缺失（63 未执行）"; exit 1 ;; esac
+# 68 真实账号表必须存在（缺表会让注册/登录直接 500）。
+user_account=$(psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='app' AND table_name='user_account';")
+echo "[initdb 60] app.user_account tables: ${user_account}"
+case "$user_account" in 1) ;; *) echo "[initdb 60] ASSERT FAIL: app.user_account 缺失（68 未执行）"; exit 1 ;; esac
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'dish=' || count(*) FROM core.dish WHERE NOT is_deleted;"
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'ingredient=' || count(*) FROM core.ingredient WHERE NOT is_deleted;"
 psql -t -A -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT 'fiber_calcium_dishes=' || count(*) FROM core.dish WHERE NOT is_deleted AND nutrition_snapshot ? 'dish_fiber_g' AND nutrition_snapshot ? 'dish_calcium_mg';"

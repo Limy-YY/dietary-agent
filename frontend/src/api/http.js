@@ -3,13 +3,7 @@ import axios from 'axios'
 const TOKEN_KEY = 'sz_token'
 
 export function getToken() {
-  const cached = localStorage.getItem(TOKEN_KEY)
-  if (cached) return cached
-  if (import.meta.env.VITE_USE_MOCK !== 'false' && import.meta.env.VITE_DEMO_TOKEN) {
-    localStorage.setItem(TOKEN_KEY, import.meta.env.VITE_DEMO_TOKEN)
-    return import.meta.env.VITE_DEMO_TOKEN
-  }
-  return ''
+  return localStorage.getItem(TOKEN_KEY) || ''
 }
 
 export function setToken(token) {
@@ -42,6 +36,9 @@ export const CODE_MESSAGES = {
   1002: '登录状态已失效，请重新登录',
   1003: '当前账号没有该操作权限',
   1004: '资源不存在',
+  1005: '用户名已被占用',
+  1006: '用户名或密码错误',
+  1007: '账号已被禁用',
   2001: '营养计算失败，请稍后再试',
   2002: '智能体调用失败，请稍后重试',
   2003: '结构化输出校验失败，请重试',
@@ -86,14 +83,16 @@ http.interceptors.response.use(
     }
 
     if (body.code === 1002) {
-      ElMessage.error(CODE_MESSAGES[1002])
-      setToken('')
-      window.dispatchEvent(new CustomEvent('sz:unauthorized'))
+      if (!response.config?.skipAuthHandler) {
+        ElMessage.error(CODE_MESSAGES[1002])
+        setToken('')
+        window.dispatchEvent(new CustomEvent('sz:unauthorized'))
+      }
       return Promise.reject(new ApiError(1002, body.message || CODE_MESSAGES[1002], { status: response.status }))
     }
 
     const hint = CODE_MESSAGES[body.code] || '请求失败，请稍后再试'
-    ElMessage.error(body.message || hint)
+    if (!response.config?.skipGlobalError) ElMessage.error(body.message || hint)
     return Promise.reject(
       new ApiError(body.code, body.message || hint, {
         status: response.status,
@@ -116,13 +115,15 @@ http.interceptors.response.use(
         return Promise.reject(new ApiError(2005, body.message || CODE_MESSAGES[2005], { status }))
       }
       if (body.code === 1002) {
-        ElMessage.error(CODE_MESSAGES[1002])
-        setToken('')
-        window.dispatchEvent(new CustomEvent('sz:unauthorized'))
+        if (!error.config?.skipAuthHandler) {
+          ElMessage.error(CODE_MESSAGES[1002])
+          setToken('')
+          window.dispatchEvent(new CustomEvent('sz:unauthorized'))
+        }
         return Promise.reject(new ApiError(1002, body.message || CODE_MESSAGES[1002], { status }))
       }
       const hint = CODE_MESSAGES[body.code] || '请求失败，请稍后再试'
-      ElMessage.error(body.message || hint)
+      if (!error.config?.skipGlobalError) ElMessage.error(body.message || hint)
       return Promise.reject(
         new ApiError(body.code, body.message || hint, {
           status,
@@ -143,8 +144,8 @@ http.interceptors.response.use(
         ? '网络连接异常，请检查本地服务是否启动'
         : '请求失败，请稍后再试'
 
-    if (status !== 401) ElMessage.error(msg)
-    if (status === 401) {
+    if (status !== 401 && !error.config?.skipGlobalError) ElMessage.error(msg)
+    if (status === 401 && !error.config?.skipAuthHandler) {
       setToken('')
       window.dispatchEvent(new CustomEvent('sz:unauthorized'))
     }

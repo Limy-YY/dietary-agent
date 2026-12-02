@@ -12,7 +12,7 @@
           "health"
         ],
         "summary": "Health",
-        "description": "GET /api/health：服务与数据库状态。",
+        "description": "GET /api/health：服务与数据库状态。\n\n`knowledge` 反映知识库向量灌库进度：`with_emb == total_docs` 且 `backlog == 0`\n表示向量齐全；否则混合检索会静默退化成关键词（见 database/64_知识库向量灌库_使用说明.md）。\n14_RAG向量化 未执行时该字段为 null，不影响 service/database 判断。",
         "operationId": "health_api_health_get",
         "responses": {
           "200": {
@@ -23,6 +23,184 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Health Api Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/register": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Register",
+        "description": "注册并直接登录。用户名不区分大小写唯一。",
+        "operationId": "register_api_auth_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Login",
+        "description": "用户名 + 密码登录；游客账号（无密码）不能从这里登录。",
+        "operationId": "login_api_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/guest": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Guest",
+        "description": "游客体验：创建临时访客账号（无密码），仅靠 token 使用。",
+        "operationId": "guest_api_auth_guest_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/me": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Me",
+        "description": "当前账号信息。旧匿名 token / 已删账号按 401 处理，让前端回登录页。",
+        "operationId": "me_api_auth_me_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Logout",
+        "description": "无状态登出：服务端不维护 token 黑名单，真正的登出是前端清除 token。",
+        "operationId": "logout_api_auth_logout_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_NoneType_"
                 }
               }
             }
@@ -468,6 +646,66 @@
         }
       }
     },
+    "/api/nutrition/period-analysis": {
+      "post": {
+        "tags": [
+          "nutrition"
+        ],
+        "summary": "Analyze Period",
+        "description": "生成周/月/自定义维度膳食报告（跨方案聚合），落库并返回报告对象。\n\n口径：聚合窗口内所有 `status='fixed'` 方案的已选候选，按天折算日均后与每日参考量比较；\n与方案级报告共用 `_aggregate_rows / _macro_summary / _micro_summary / _daily_trend / _achievement`；\n并在 `summary.plan_stats` 标注窗口内覆盖的方案数与已执行数。",
+        "operationId": "analyze_period_api_nutrition_period_analysis_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PeriodAnalysisRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/nutrition/report": {
       "get": {
         "tags": [
@@ -527,13 +765,145 @@
         }
       }
     },
+    "/api/nutrition/report/list": {
+      "get": {
+        "tags": [
+          "nutrition"
+        ],
+        "summary": "List Reports",
+        "description": "报告存档列表（API-26b）：week/month/custom 报告摘要，按生成时间倒序（不含方案级复盘）。",
+        "operationId": "list_reports_api_nutrition_report_list_get",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/nutrition/report/{report_id}": {
+      "get": {
+        "tags": [
+          "nutrition"
+        ],
+        "summary": "Get Report By Id",
+        "description": "按 id 读取报告详情（API-26c），供存档回看。",
+        "operationId": "get_report_by_id_api_nutrition_report__report_id__get",
+        "parameters": [
+          {
+            "name": "report_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Report Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/condition-rules/catalog": {
       "get": {
         "tags": [
           "condition-rules"
         ],
         "summary": "Rule Catalog",
-        "description": "查看疾病规则目录（含审核状态与来源；v1.2r4 起 9 条已审核、7 条生效，T6）。",
+        "description": "查看疾病规则目录（含待审核规则与来源，T6）。",
         "operationId": "rule_catalog_api_condition_rules_catalog_get",
         "parameters": [
           {
@@ -698,7 +1068,7 @@
           "agent"
         ],
         "summary": "Rag Query",
-        "description": "RAG 知识库检索（RRF 混合检索，兼容关键词退化；每条带 doc_id 溯源）。",
+        "description": "RAG 知识库检索（RRF 混合检索，兼容关键词退化；每条带 doc_id 溯源）。\n\nB7：命中营养素时先去 `core.nutrient_reference` 取定量参考值（kind=reference），\n再按原检索顺序补齐文档，总量仍受 `top_k` 约束。",
         "operationId": "rag_query_api_agent_rag_query_post",
         "requestBody": {
           "content": {
@@ -740,7 +1110,7 @@
           "agent"
         ],
         "summary": "Reverse Nutrition",
-        "description": "反向营养推理（症状 → 营养素）：symptom_nutrient_map 待数据岗补表，\n当前走知识库关键词兜底，结果仅作线索，不得直接作为诊断依据。",
+        "description": "反向营养推理（症状 → 营养素）：优先查 core.symptom_nutrient_map（确定性映射），\n未命中时回落知识库关键词兜底；结果仅作线索，不得直接作为诊断依据。",
         "operationId": "reverse_nutrition_api_agent_reverse_nutrition_post",
         "requestBody": {
           "content": {
@@ -784,15 +1154,33 @@
         "summary": "Agent Chat",
         "description": "与营养智能体多轮对话（SSE 流式；会话缺省自动创建）。",
         "operationId": "agent_chat_api_agent_chat_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ChatRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -800,6 +1188,477 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/conversations": {
+      "get": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "List Conversations",
+        "description": "按最近消息时间倒序返回会话列表，附消息数与最后一条助手回复摘要。",
+        "operationId": "list_conversations_api_conversations_get",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "用户 ID（迁移期兜底，token 存在时忽略）",
+              "title": "User Id"
+            },
+            "description": "用户 ID（迁移期兜底，token 存在时忽略）"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PageData_ConversationItem__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/conversations/{conversation_id}/messages": {
+      "get": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "List Messages",
+        "description": "按时间正序返回某会话的消息（分页），供历史详情页复盘。",
+        "operationId": "list_messages_api_conversations__conversation_id__messages_get",
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Conversation Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "用户 ID（迁移期兜底，token 存在时忽略）",
+              "title": "User Id"
+            },
+            "description": "用户 ID（迁移期兜底，token 存在时忽略）"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PageData_MessageItem__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/conversations/{conversation_id}": {
+      "patch": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "Rename Conversation",
+        "description": "重命名会话（标题 1~24 字）。",
+        "operationId": "rename_conversation_api_conversations__conversation_id__patch",
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Conversation Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "用户 ID（迁移期兜底，token 存在时忽略）",
+              "title": "User Id"
+            },
+            "description": "用户 ID（迁移期兜底，token 存在时忽略）"
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameConversationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_NoneType_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "conversations"
+        ],
+        "summary": "Delete Conversation",
+        "description": "删除会话及其消息（硬删）。",
+        "operationId": "delete_conversation_api_conversations__conversation_id__delete",
+        "parameters": [
+          {
+            "name": "conversation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Conversation Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "用户 ID（迁移期兜底，token 存在时忽略）",
+              "title": "User Id"
+            },
+            "description": "用户 ID（迁移期兜底，token 存在时忽略）"
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_NoneType_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meal-plan/slot/regenerate": {
+      "post": {
+        "tags": [
+          "meal-plan"
+        ],
+        "summary": "Regenerate Slot",
+        "operationId": "regenerate_slot_api_meal_plan_slot_regenerate_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SlotRegenerateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meal-plan/dish/replace": {
+      "post": {
+        "tags": [
+          "meal-plan"
+        ],
+        "summary": "Replace Dish",
+        "operationId": "replace_dish_api_meal_plan_dish_replace_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DishReplaceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
               }
             }
           },
@@ -942,7 +1801,7 @@
           "meal-plan"
         ],
         "summary": "Fix Plan",
-        "description": "固定方案（API-24），成功后同步刷新食材清单。",
+        "description": "固定方案（API-24），成功后同步刷新食材清单。\n\n若本方案与用户已有的固定方案在「同一天同一餐次」上重叠，默认拒绝并提示用\nreplace=true 取代旧方案，避免同一时间段多份 fixed 方案叠加进膳食报告。",
         "operationId": "fix_plan_api_meal_plan_week_fix_post",
         "parameters": [
           {
@@ -1002,7 +1861,7 @@
           "meal-plan"
         ],
         "summary": "Current Plan",
-        "description": "最近一个未删除方案（优先 fixed，其次 candidates）；无方案返回 null。",
+        "description": "最近一个未删除、未被取代的方案；无方案返回 null。\n\n与 `/list` 同口径：只按 `created_at` 取最新，**不再按 status 分组**（BUG-031）。\n旧写法「先 fixed、再 candidates」会让 status 分组压过时间——用户刚生成的\ncandidates 永远顶不上「当前方案」，前端首屏点完「生成方案」画面不变，\n误以为生成失败而重复点，方案越堆越多；与 /list（按时间倒序）结论也相反。",
         "operationId": "current_plan_api_meal_plan_current_get",
         "parameters": [
           {
@@ -1194,6 +2053,134 @@
         }
       }
     },
+    "/api/meal-plan/{plan_id}/executed": {
+      "post": {
+        "tags": [
+          "meal-plan"
+        ],
+        "summary": "Set Plan Executed",
+        "description": "标记方案「已执行 / 未执行」（历史回顾用，不改动方案状态机）。",
+        "operationId": "set_plan_executed_api_meal_plan__plan_id__executed_post",
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Plan Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecutedRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/meal-plan/{plan_id}/regenerate": {
+      "post": {
+        "tags": [
+          "meal-plan"
+        ],
+        "summary": "Regenerate Plan",
+        "description": "照某份历史方案「再排一个等长周期」（API-27）。\n\n复用原方案的 goal_code / 餐次 / 每餐候选数 / 排除食材，日期窗口顺延到\n原方案结束后下一个等长区间，并按当前档案重跑规则引擎，写 derived_from_plan_id。",
+        "operationId": "regenerate_plan_api_meal_plan__plan_id__regenerate_post",
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Plan Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/shopping-list": {
       "get": {
         "tags": [
@@ -1305,6 +2292,28 @@
         ],
         "title": "ApiResponse[EvaluateRuleResult]"
       },
+      "ApiResponse_NoneType_": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "type": "null",
+            "title": "Data"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[NoneType]"
+      },
       "ApiResponse_NutritionResult_": {
         "properties": {
           "code": {
@@ -1332,6 +2341,34 @@
           "message"
         ],
         "title": "ApiResponse[NutritionResult]"
+      },
+      "ApiResponse_PageData_ConversationItem__": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PageData_ConversationItem_"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[PageData[ConversationItem]]"
       },
       "ApiResponse_PageData_DishItem__": {
         "properties": {
@@ -1388,6 +2425,34 @@
           "message"
         ],
         "title": "ApiResponse[PageData[IngredientItem]]"
+      },
+      "ApiResponse_PageData_MessageItem__": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PageData_MessageItem_"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[PageData[MessageItem]]"
       },
       "ApiResponse_PageData_RuleItem__": {
         "properties": {
@@ -2042,7 +3107,14 @@
       "ChatRequest": {
         "properties": {
           "user_id": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "User Id"
           },
           "message": {
@@ -2071,11 +3143,15 @@
               }
             ],
             "title": "Context"
+          },
+          "silent": {
+            "type": "boolean",
+            "title": "Silent",
+            "default": false
           }
         },
         "type": "object",
         "required": [
-          "user_id",
           "message"
         ],
         "title": "ChatRequest"
@@ -2145,6 +3221,76 @@
         ],
         "title": "ConditionItem",
         "description": "病种字典项（档案三态选择用，取自 core.health_condition）。"
+      },
+      "ConversationItem": {
+        "properties": {
+          "conversation_id": {
+            "type": "integer",
+            "title": "Conversation Id"
+          },
+          "user_id": {
+            "type": "string",
+            "title": "User Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "message_count": {
+            "type": "integer",
+            "title": "Message Count"
+          },
+          "last_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Message"
+          },
+          "last_message_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Message At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "user_id",
+          "created_at",
+          "updated_at",
+          "message_count"
+        ],
+        "title": "ConversationItem",
+        "description": "一条会话摘要：列表页只展示这些字段，不拉全量消息。"
       },
       "DishItem": {
         "properties": {
@@ -2415,6 +3561,77 @@
         ],
         "title": "DishItem"
       },
+      "DishReplaceRequest": {
+        "properties": {
+          "meal_plan_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Meal Plan Id"
+          },
+          "meal_slot_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Meal Slot Id"
+          },
+          "expected_candidate_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Expected Candidate Id"
+          },
+          "exclude_ingredients": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Exclude Ingredients"
+          },
+          "soft_avoid": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Soft Avoid"
+          },
+          "dish_id": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Dish Id"
+          },
+          "replacement_dish_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replacement Dish Id"
+          },
+          "replacement_query": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Replacement Query",
+            "default": ""
+          },
+          "allow_approximate": {
+            "type": "boolean",
+            "title": "Allow Approximate",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "meal_plan_id",
+          "meal_slot_id",
+          "expected_candidate_id",
+          "dish_id"
+        ],
+        "title": "DishReplaceRequest"
+      },
       "EvaluateRuleRequest": {
         "properties": {
           "user_id": {
@@ -2606,6 +3823,20 @@
         "title": "EvaluateRuleResult",
         "description": "规则评估结果（T8）。"
       },
+      "ExecutedRequest": {
+        "properties": {
+          "executed": {
+            "type": "boolean",
+            "title": "Executed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "executed"
+        ],
+        "title": "ExecutedRequest",
+        "description": "API-26 入参：标记方案是否已执行。"
+      },
       "FixRequest": {
         "properties": {
           "meal_plan_id": {
@@ -2625,6 +3856,11 @@
               }
             ],
             "title": "Selections"
+          },
+          "replace": {
+            "type": "boolean",
+            "title": "Replace",
+            "default": false
           }
         },
         "type": "object",
@@ -2688,6 +3924,24 @@
             },
             "type": "array",
             "title": "Exclude Ingredients"
+          },
+          "soft_avoid": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Soft Avoid"
+          },
+          "variation_seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variation Seed"
           }
         },
         "type": "object",
@@ -2988,6 +4242,109 @@
         ],
         "title": "IngredientItem"
       },
+      "LoginRequest": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 3,
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Password"
+          },
+          "remember": {
+            "type": "boolean",
+            "title": "Remember",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "LoginRequest",
+        "description": "登录：用户名 + 密码；remember=true 时签发更长有效期 token。"
+      },
+      "MessageItem": {
+        "properties": {
+          "message_id": {
+            "type": "integer",
+            "title": "Message Id"
+          },
+          "conversation_id": {
+            "type": "integer",
+            "title": "Conversation Id"
+          },
+          "role": {
+            "type": "string",
+            "title": "Role"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "referenced_plan_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Referenced Plan Id"
+          },
+          "intent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intent"
+          },
+          "structured_output": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Structured Output"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message_id",
+          "conversation_id",
+          "role",
+          "created_at"
+        ],
+        "title": "MessageItem",
+        "description": "一条消息：历史详情页用。"
+      },
       "NutritionResult": {
         "properties": {
           "target_type": {
@@ -3033,6 +4390,37 @@
           "source"
         ],
         "title": "NutritionResult"
+      },
+      "PageData_ConversationItem_": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "page",
+          "page_size",
+          "items"
+        ],
+        "title": "PageData[ConversationItem]"
       },
       "PageData_DishItem_": {
         "properties": {
@@ -3096,6 +4484,37 @@
         ],
         "title": "PageData[IngredientItem]"
       },
+      "PageData_MessageItem_": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MessageItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total",
+          "page",
+          "page_size",
+          "items"
+        ],
+        "title": "PageData[MessageItem]"
+      },
       "PageData_RuleItem_": {
         "properties": {
           "total": {
@@ -3158,6 +4577,57 @@
           "items"
         ],
         "title": "PageData[dict]"
+      },
+      "PeriodAnalysisRequest": {
+        "properties": {
+          "report_type": {
+            "type": "string",
+            "title": "Report Type"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 366.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Window Days"
+          },
+          "period_start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Start"
+          },
+          "period_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period End"
+          }
+        },
+        "type": "object",
+        "required": [
+          "report_type"
+        ],
+        "title": "PeriodAnalysisRequest",
+        "description": "API-25b 入参：周/月/自定义维度跨方案报告。"
       },
       "ProfileUpsertRequest": {
         "properties": {
@@ -3225,12 +4695,16 @@
             "type": "string",
             "title": "Goal Code"
           },
-          "cooking_equipment": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Cooking Equipment"
+          "activity_level": {
+            "type": "string",
+            "enum": [
+              "久坐少动",
+              "轻度活动",
+              "中度活动",
+              "重度活动"
+            ],
+            "title": "Activity Level",
+            "default": "久坐少动"
           },
           "conditions": {
             "additionalProperties": {
@@ -3246,13 +4720,6 @@
             },
             "type": "array",
             "title": "Allergies"
-          },
-          "religious_ethical": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Religious Ethical"
           }
         },
         "type": "object",
@@ -3309,6 +4776,17 @@
             ],
             "title": "Source Id"
           },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Url"
+          },
           "category": {
             "anyOf": [
               {
@@ -3335,6 +4813,18 @@
             "type": "string",
             "title": "Kind",
             "default": "doc"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
           }
         },
         "type": "object",
@@ -3378,7 +4868,19 @@
           "method": {
             "type": "string",
             "title": "Method",
-            "default": "keyword_fallback"
+            "default": "no_hit"
+          },
+          "diag": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diag"
           }
         },
         "type": "object",
@@ -3386,6 +4888,56 @@
           "items"
         ],
         "title": "RagResult"
+      },
+      "RegisterRequest": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 32,
+            "minLength": 3,
+            "pattern": "^[A-Za-z0-9_]{3,32}$",
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 8,
+            "title": "Password"
+          },
+          "nickname": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nickname"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "RegisterRequest",
+        "description": "注册：用户名 + 密码，昵称可选。"
+      },
+      "RenameConversationRequest": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "title": "RenameConversationRequest",
+        "description": "重命名会话请求体。"
       },
       "ReverseNutritionRequest": {
         "properties": {
@@ -3671,6 +5223,56 @@
         ],
         "title": "Selection"
       },
+      "SlotRegenerateRequest": {
+        "properties": {
+          "meal_plan_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Meal Plan Id"
+          },
+          "meal_slot_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Meal Slot Id"
+          },
+          "expected_candidate_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Expected Candidate Id"
+          },
+          "exclude_ingredients": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Exclude Ingredients"
+          },
+          "soft_avoid": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 30,
+            "title": "Soft Avoid"
+          },
+          "keep_dish_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Keep Dish Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "meal_plan_id",
+          "meal_slot_id",
+          "expected_candidate_id"
+        ],
+        "title": "SlotRegenerateRequest"
+      },
       "SwapRequest": {
         "properties": {
           "meal_plan_id": {
@@ -3806,12 +5408,16 @@
             ],
             "title": "Goal Name"
           },
-          "cooking_equipment": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Cooking Equipment"
+          "activity_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activity Level"
           },
           "conditions": {
             "additionalProperties": true,
@@ -3824,13 +5430,6 @@
             },
             "type": "array",
             "title": "Allergies"
-          },
-          "religious_ethical": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Religious Ethical"
           },
           "target_calories": {
             "anyOf": [

@@ -1,0 +1,90 @@
+name: diet-agent
+
+services:
+  db:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: diet-agent-pg:1.2r4
+    environment:
+      POSTGRES_DB: diet_agent
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d diet_agent"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  agent:
+    build:
+      context: ../agent
+    environment:
+      AGENT_HOST: 0.0.0.0
+      AGENT_PORT: "8001"
+      BACKEND_BASE_URL: http://backend:8000
+      DATABASE_URL: postgresql+psycopg://diet_backend:${DIET_BACKEND_PASSWORD:-diet_backend_dev}@db:5432/diet_agent
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-flash}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ../backend
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg://diet_backend:${DIET_BACKEND_PASSWORD:-diet_backend_dev}@db:5432/diet_agent
+      JWT_SECRET: ${JWT_SECRET}
+      AGENT_BASE_URL: http://agent:8001
+      AGENT_TIMEOUT_S: "120"
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.siliconflow.cn/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
+      # 游客体验：登录页一键创建临时访客账号（无密码）
+      GUEST_LOGIN_ENABLED: "true"
+      DEMO_TOKEN_EXPIRE_MINUTES: "10080"
+    depends_on:
+      db:
+        condition: service_healthy
+      agent:
+        condition: service_started
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ../frontend
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  # 一次性工具：知识库向量灌库。默认不启动，用 `docker compose --profile tools run --rm vector-seed` 手动跑。
+  vector-seed:
+    build:
+      context: ../agent
+    profiles: ["tools"]
+    environment:
+      PGDSN: postgresql://postgres:${POSTGRES_PASSWORD}@db:5432/diet_agent
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.siliconflow.cn/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
+      EMBEDDING_DIM: "1024"
+      EMBEDDING_MODE: api
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
+    volumes:
+      - ../database:/database:ro
+    command: ["python", "/database/15_RAG灌库脚本.py"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

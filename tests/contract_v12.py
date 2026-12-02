@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 EVENT_NAMES = {"message", "artifact", "status", "clarify", "done", "error"}
 
 # 允许出现在 data 里的错误码（与 errors.py 一致）
-ERROR_CODES = {1001, 1002, 1003, 1004, 2001, 2002, 2003, 2004, 2005, 2006, 3001}
+ERROR_CODES = {1001, 1002, 1003, 1004, 1005, 1006, 1007, 2001, 2002, 2003, 2004, 2005, 2006, 3001}
 
 
 @dataclass

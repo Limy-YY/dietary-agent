@@ -42,11 +42,11 @@
       </div>
       <button class="user-profile-btn" @click.stop="menuOpen = !menuOpen">
         <div class="avatar-img">
-          <img v-if="isImageAvatar" :src="profile.avatar" alt="头像" />
-          <span v-else>{{ profile.avatar }}</span>
+          <img v-if="isImageAvatar" :src="displayAvatar" alt="头像" />
+          <span v-else>{{ displayAvatar }}</span>
         </div>
         <div class="user-info">
-          <div class="user-name">{{ profile.name }}</div>
+          <div class="user-name">{{ displayName }}</div>
           <div class="user-status">
             {{ profile.goalText ? profile.goalText + '期进行中' : '档案未完善' }}
           </div>
@@ -59,20 +59,27 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { useChatStore } from '@/stores/chat.js'
 import { useProfileStore } from '@/stores/profile.js'
+import { useAuthStore } from '@/stores/auth.js'
 import { useUi } from '@/composables/useUi.js'
-import { setToken } from '@/api/http.js'
 import logo from '@/assets/logo.jpg'
 
 defineProps({ collapsed: { type: Boolean, default: false } })
 
 const chat = useChatStore()
 const profile = useProfileStore()
+const auth = useAuthStore()
+const router = useRouter()
 const ui = useUi()
 const menuOpen = ref(false)
 
-const isImageAvatar = computed(() => String(profile.avatar || '').startsWith('data:image'))
+const displayName = computed(
+  () => profile.profile?.name || auth.user?.nickname || auth.user?.username || '小膳'
+)
+const displayAvatar = computed(() => profile.profile?.avatar || '🍃')
+const isImageAvatar = computed(() => String(displayAvatar.value || '').startsWith('data:image'))
 
 async function onCommand(cmd, session) {
   if (cmd === 'rename') {
@@ -123,10 +130,21 @@ function openProfile() {
   ui.profileOpen = true
 }
 
-function logout() {
+async function logout() {
   menuOpen.value = false
-  setToken('')
-  ElMessage('演示环境没有接入账号系统，已清空本地登录态')
+  try {
+    await ElMessageBox.confirm('确定要退出登录吗？', '退出登录', {
+      confirmButtonText: '退出',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+  } catch (e) {
+    return /* 用户取消 */
+  }
+  auth.logout()
+  chat.clearAll()
+  profile.reset()
+  router.replace('/login')
 }
 
 function onDocClick(e) {

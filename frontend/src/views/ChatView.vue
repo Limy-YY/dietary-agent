@@ -32,14 +32,16 @@ import RecipeModal from '@/components/renderer/RecipeModal.vue'
 import HistoryDetailModal from '@/components/tools/panels/HistoryDetailModal.vue'
 import ReportDetailModal from '@/components/tools/panels/ReportDetailModal.vue'
 import { useProfileStore } from '@/stores/profile.js'
+import { useChatStore } from '@/stores/chat.js'
 
 const leftCollapsed = ref(false)
 const profile = useProfileStore()
+const chat = useChatStore()
 
 onMounted(() => {
+  // 路由守卫已保证已登录；401/1002 由 App.vue 全局处理并回登录页。
+  // 登录页首次实例化 chat store 时无 token，refreshSessions 会跳过；这里补拉一次。
   profile.load()
-  window.addEventListener('sz:unauthorized', () => {
-    ElMessage.warning('登录已失效，重新登录后可继续使用')
-  })
+  chat.refreshSessions()
 })
 </script>

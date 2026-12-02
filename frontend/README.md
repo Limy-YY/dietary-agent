@@ -23,7 +23,6 @@ npm run e2e:ui     # 真浏览器 UI 冒烟（需先 npm run dev，用本机 Chr
 | --- | --- | --- |
 | `VITE_USE_MOCK` | `.env.development` / `.env.production` | `true` 走内置 Mock（开发默认），`false` 走真实后端 |
 | `VITE_API_BASE` | `.env.development` | 真实后端地址，例如 `http://127.0.0.1:8000`；`VITE_USE_MOCK=false` 时由 Vite 把 `/api` 代理到该地址 |
-| `VITE_DEMO_TOKEN` | `.env.development` | 演示用 JWT；Mock 只校验 `Authorization` 头是否存在，不校验签名 |
 
 接真实后端：把 `.env.development` 改成 `VITE_USE_MOCK=false`，确认后端监听 `VITE_API_BASE`，重启 dev server 即可。生产构建默认 `VITE_USE_MOCK=false`、`VITE_API_BASE` 为空，由同源网关或反向代理提供 `/api`。
 
@@ -107,6 +106,9 @@ scripts/ui-smoke.mjs       真浏览器 UI 冒烟（playwright-core 驱动本机
 | `1002` | 未授权 / 登录失效 |
 | `1003` | 无操作权限 |
 | `1004` | 资源不存在（面板渲染空态） |
+| `1005` | 用户名已被占用 |
+| `1006` | 用户名或密码错误 |
+| `1007` | 账号已被禁用 |
 | `2001` | 确定性计算失败（BMR/宏量/微量/油盐） |
 | `2002` | 智能体调用失败（LLM 失败或超时） |
 | `2003` | 结构化输出校验失败 |
@@ -163,6 +165,6 @@ scripts/ui-smoke.mjs       真浏览器 UI 冒烟（playwright-core 驱动本机
 
 - 前端只实现 v1.2 契约；真实后端需按《后端接口契约 v1.2》提供 SSE 与 REST，否则需调整适配层。
 - 报告只支持方案级：`GET /api/nutrition/report?meal_plan_id=...`，`report_type` 固定 `plan`；不支持 `scope=week|month` 的跨方案汇总。
-- 轻量档案不含账号体系；Mock 用固定演示 token，真实环境由登录流程写入 `localStorage.sz_token`。
+- 已接入真实账号体系：`/login` 注册/登录/游客体验；Mock 也提供最小 `/auth/*` 路由；登录后由登录流程写入 `localStorage.sz_token`。
 - 浏览器端勾选食材不落库，仅本次会话内有效。
 - 构建已通过，但 Element Plus 全量引入会产生 chunk 体积告警，尚未做按需引入优化。

@@ -48,13 +48,14 @@ backend/
 - 路由统一 `/api` 前缀，省略 `/api/` 在契约中的写法（契约 §2.1）
 - 响应统一 `{code, message, data}`，`code=0` 成功（契约 §2.3）
 - 错误码与状态码映射见契约 §2.4 / §2.5
-- 鉴权：`Authorization: Bearer <token>`（契约 §2.2，当前为骨架，签发见 `core.security.create_access_token`）
+- 鉴权：`Authorization: Bearer <token>`（契约 §2.2）；注册/登录见 `routers/auth.py`，密码哈希见 `core/password.py`；`user_id` 由 token 注入
 
 ## 已实现接口（v1.2，2026-11-14）
 
 | 接口 | 路由 | 说明 |
 |---|---|---|
 | 健康检查 | GET /api/health | 服务与数据库状态 |
+| 账号 | POST /api/auth/register · POST /api/auth/login · POST /api/auth/guest · GET /api/auth/me · POST /api/auth/logout | 真实账号体系（用户名/密码 scrypt）；游客创建临时访客身份（无密码） |
 | API-01/02 | PUT /api/profile · GET /api/profile | 档案 v1.2 十一项可写；`target_calories` 由后端按 BMR×1.4 计算落库；`POST /api/profile` 为兼容别名 |
 | API-04 | GET /api/meal-plan/{plan_id} | 方案详情（slots → candidates → dishes 四级出参） |
 | API-05 | GET /api/meal-plan/list?page=&page_size= | 方案列表摘要分页 |
