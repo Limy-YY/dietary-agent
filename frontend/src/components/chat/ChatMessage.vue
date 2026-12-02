@@ -33,7 +33,7 @@
         <div v-else-if="message.status === 'streaming' && !message.thinking" class="typing"><i></i><i></i><i></i></div>
 
         <!-- F5（IMP-063）：文末参考来源，默认折叠成一行；点正文上标时自动展开并定位 -->
-        <div v-if="sourceList.length" class="cite-sources">
+        <div v-if="visibleSources.length" class="cite-sources">
           <button
             type="button"
             class="cite-sources-toggle"
@@ -204,7 +204,9 @@ const citationMap = computed(() => {
 const visibleSources = computed(() => {
   const rows = sourceList.value.map((source, i) => ({ source, oldN: i + 1 }))
   if (!citationMap.value.size) {
-    return rows.map((row) => ({ ...row, displayN: row.oldN }))
+    // 流式期间 sources 已提前到达、正文还没出现第一个引用：先不显示来源列表，
+    // 避免「先列 5 条、第一处引用出现后又缩成 1 条」的跳动；done 后仍无引用则展示全部。
+    return props.message.status === 'streaming' ? [] : rows.map((row) => ({ ...row, displayN: row.oldN }))
   }
   return rows
     .filter((row) => citationMap.value.has(row.oldN))

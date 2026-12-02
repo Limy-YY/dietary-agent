@@ -234,6 +234,10 @@ def _agent_events(req: ChatRequest, conversation_id: int, token: str | None = No
                 )
             for event, data in _parse_agent_sse(resp):
                 if event == "message":
+                    # A10：sources 可能先于正文单独下发（Agent 检索完即发）。
+                    # 原样转成 message 帧给前端，流式期间 [n] 就能渲染成上标，不必等 done。
+                    if data.get("sources"):
+                        yield "message", {"sources": data["sources"]}
                     if data.get("delta"):
                         yield "message", {"type": "text", "content": data["delta"]}
                     blocks = (data.get("meta") or {}).get("blocks") or []
@@ -370,6 +374,9 @@ def agent_chat(
                                 sections = data if isinstance(data, list) else []
                                 continue
                             if event == "message":
+                                # A10 提前下发的 sources 也收下，确保 done 缺失时仍能落库
+                                if isinstance(data.get("sources"), list):
+                                    sources = data["sources"]
                                 assistant_text.append(data.get("content") or "")
                             elif event == "artifact":
                                 # Agent 生成方案后下发的卡片：把 payload.plan_id 回填到 done，

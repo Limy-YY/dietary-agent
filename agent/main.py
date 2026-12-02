@@ -125,6 +125,12 @@ async def _stream(req: AgentChatRequest):
             yield _sse("done", {"conversation_id": conv_id, "finish_reason": "error"})
             return
 
+    # A10：sources 先于正文下发。agent.run() 此时已完成检索，sources 已在 result 里；
+    # 前端据此在流式期间就能把 [n] 渲染成上标气泡，不必等 done（避免先露 [1] 再跳变）。
+    sources = result.get("sources") or []
+    if sources and not req.silent:
+        yield _sse("message", {"sources": sources})
+
     # 正文先行：narration 走真 token 流（LLM stream=True），否则整段下发固定文本。
     # 先说话、再落卡，避免「静默蹦卡」的突兀感（对齐主流客户端：文字先导，产物随后淡入）。
     # silent：静默按钮动作直接跳过叙事（前端已丢弃正文），落卡 + done 即可。
@@ -167,8 +173,8 @@ async def _stream(req: AgentChatRequest):
         "finish_reason": "stop",
         # B1：快捷追问随 done 下发，后端透传、前端渲染成气泡下方 chip
         "suggestions": result.get("suggestions") or [],
-        # A10 结构化引用 / A12 结构化分节：塞进 done 现有字段透传，不新增 artifact 类型
-        "sources": result.get("sources") or [],
+        # A10 结构化引用 / A12 结构化分节：done 里保留一份兜底（提前 sources 已随 message 下发）
+        "sources": sources,
         "sections": result.get("sections") or [],
     })
 
