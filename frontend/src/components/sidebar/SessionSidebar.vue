@@ -6,7 +6,7 @@
       <span class="model-desc">膳食智能体</span>
     </div>
 
-    <button class="new-chat-btn" @click="chat.newChat()"><span>＋</span> 开启新对话</button>
+    <button class="new-chat-btn" @click="handleNewChat"><span>＋</span> 开启新对话</button>
 
     <div class="chat-history-list">
       <template v-for="group in chat.groupedSessions" :key="group.label">
@@ -16,11 +16,11 @@
           :key="s.id"
           class="history-item"
           :class="{ active: s.id === chat.activeId }"
-          @click="chat.switchSession(s.id)"
+          @click="handleSwitch(s.id)"
         >
           <span>{{ s.title }}</span>
           <el-dropdown trigger="click" placement="bottom-end" @command="(cmd) => onCommand(cmd, s)">
-            <span class="more-btn" @click.stop>···</span>
+            <span class="more-btn" title="会话操作" aria-label="会话操作" @click.stop>···</span>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="rename">重命名</el-dropdown-item>
@@ -66,7 +66,27 @@ import { useAuthStore } from '@/stores/auth.js'
 import { useUi } from '@/composables/useUi.js'
 import logo from '@/assets/logo.jpg'
 
-defineProps({ collapsed: { type: Boolean, default: false } })
+const props = defineProps({
+  collapsed: { type: Boolean, default: false },
+  /** 作为移动端抽屉使用时传 true：选择会话 / 新建 / 档案 / 退出后通知外层关闭 */
+  drawer: { type: Boolean, default: false }
+})
+
+const emit = defineEmits(['close'])
+
+function closeIfDrawer() {
+  if (props.drawer) emit('close')
+}
+
+function handleNewChat() {
+  chat.newChat()
+  closeIfDrawer()
+}
+
+function handleSwitch(id) {
+  chat.switchSession(id)
+  closeIfDrawer()
+}
 
 const chat = useChatStore()
 const profile = useProfileStore()
@@ -126,6 +146,7 @@ function openProfile() {
   menuOpen.value = false
   ui.profileMode = 'view'
   ui.profileOpen = true
+  closeIfDrawer()
 }
 
 async function logout() {
@@ -140,6 +161,7 @@ async function logout() {
   } catch (e) {
     return /* 用户取消 */
   }
+  closeIfDrawer()
   auth.logout()
   chat.clearAll()
   profile.reset()

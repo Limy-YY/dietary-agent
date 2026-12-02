@@ -31,18 +31,22 @@
         <svg viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7" /></svg>
       </button>
     </div>
+
+    <p v-if="isMobile" class="composer-disclaimer">内容由 AI 生成，请注意核实</p>
   </div>
 </template>
 
 <script setup>
 import { nextTick, ref } from 'vue'
 import { PRESET_CHIPS } from '@/constants/actions.js'
+import { useMobileNav } from '@/composables/useMobileNav.js'
 
 const props = defineProps({
   sending: { type: Boolean, default: false }
 })
 const emit = defineEmits(['send', 'stop'])
 
+const { isMobile } = useMobileNav()
 const draft = ref('')
 const taEl = ref(null)
 
@@ -78,3 +82,13 @@ function onKeydown(e) {
   }
 }
 </script>
+
+<style scoped>
+.composer-disclaimer {
+  margin: 8px auto 0;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-sub);
+}
+</style>

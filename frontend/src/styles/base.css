@@ -3767,10 +3767,13 @@ button {
     padding-right: env(safe-area-inset-right);
   }
 
+  /* 44px 按钮 + 22px 图标：图标可见描边距按钮边约 13.75px，
+     头部留 10px 后正好落在 24px 正文边距上；底边线去掉，顶部不再“封死” */
   .chat-header {
-    height: 56px;
-    padding-left: 16px;
-    padding-right: 16px;
+    height: 60px;
+    padding-left: 10px;
+    padding-right: 10px;
+    border-bottom-color: transparent;
   }
 
   /* 窄屏优先保住标题，档案徽标让位 */
@@ -3779,22 +3782,64 @@ button {
   }
 
   .chat-scroll {
-    padding: 18px 14px;
-    gap: 18px;
+    padding: 24px;
+    gap: 24px;
+  }
+
+  /* 中文正文两端对齐：等宽字每行会因容不下下一个字而固定留出约 8px 的缺口，
+     看起来像「气泡右侧没对齐」；justify 把这点余量摊到字间，行尾才贴住右边界 */
+  .msg.ai .bubble p,
+  .msg.ai .bubble li {
+    text-align: justify;
+  }
+
+  /* AI 消息不加气泡：避免和用户绿色气泡重复。
+     呼吸感改由字号、行高和 24px 消息间距承担；文字仍落在 24px 正文边距上 */
+  .msg.ai .bubble {
+    font-size: 16px;
+    line-height: 1.85;
+  }
+
+  .msg.ai .bubble .md {
+    font-size: 16px;
+    line-height: 1.85;
+  }
+
+  .msg.ai .bubble p.greet-hi {
+    font-size: 18px;
+  }
+
+  .msg.ai .bubble p.greet-sub {
+    font-size: 15.5px;
+    line-height: 1.9;
+  }
+
+  /* 用户气泡：上下 10px 比原先 12px 更紧凑，左右仍留 16px */
+  .msg.user .bubble {
+    padding: 10px 16px;
+    border-radius: 16px;
+    font-size: 16px;
+    line-height: 1.75;
   }
 
   /* 输入区：底部安全区 + 16px 字号（iOS 聚焦不自动放大） */
+  /* 左右 24px 与正文 / 头部图标统一 */
   .chat-input-area {
-    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    padding: 12px 24px calc(12px + env(safe-area-inset-bottom));
   }
 
   .preset-chips-wrap {
     flex-wrap: nowrap;
     overflow-x: auto;
-    margin-bottom: 8px;
+    gap: 10px;
+    margin-bottom: 10px;
+    /* 右侧 20px 渐隐提示可横滑，避免最后一个 chip 被硬切一半 */
+    padding-right: 20px;
     padding-bottom: 2px;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
   }
 
   .preset-chips-wrap::-webkit-scrollbar {
@@ -3807,21 +3852,27 @@ button {
     align-items: center;
     min-height: 44px;
     padding: 0 16px;
+    background: #f7f7f7;
+    /* 浅灰底 + 可见描边，避免在 #fbfbfb 背景上看不清 */
+    border-color: #dcdcdc;
   }
 
   .input-wrap {
-    padding: 10px 12px;
-    border-radius: 14px;
+    padding: 8px 14px;
+    border-radius: 20px;
+    border-color: #e5e5e5;
   }
 
+  /* 与 40px 发送键同高：行高 24 + 上下 padding 8 = 40，文字垂直居中 */
   .input-wrap textarea {
-    height: 36px;
+    height: 40px;
+    padding: 8px;
     font-size: 16px;
   }
 
   .send-btn {
-    width: 44px;
-    height: 44px;
+    width: 40px;
+    height: 40px;
     border-radius: 12px;
   }
 
@@ -3849,22 +3900,57 @@ button {
     -webkit-overflow-scrolling: touch;
   }
 
-  /* 工具面板：窄屏占满对话区，避免 340px 内联宽度撑出视口（抽屉化见 IMP-094） */
-  .tool-panel.open {
-    width: calc(100vw - var(--tool-bar-w));
+  /* 移动端不再用常驻 rail / 内联面板，统一走右上角按钮 + 底部 sheet（IMP-094）。
+     v-if 已卸载对应组件，这里再兜一层，避免任何残留宽度挤压对话区。 */
+  .icon-sidebar,
+  .tool-panel {
+    display: none;
   }
 
-  .tool-panel .panel-inner {
-    width: 100%;
+  /* 会话抽屉：外层 MobileSessionDrawer 是 fixed 定位，这里只负责抽屉本体 */
+  .sidebar-left.mobile-session-drawer {
+    display: flex;
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(86vw, 320px);
+    max-width: 320px;
+    border-right: 1px solid var(--border);
+    box-shadow: 12px 0 32px rgba(0, 0, 0, 0.18);
+    padding-top: env(safe-area-inset-top);
+    padding-left: env(safe-area-inset-left);
   }
 
-  .panel-close {
-    width: 44px;
-    height: 44px;
-    padding: 0;
+  .mobile-session-drawer .new-chat-btn {
+    min-height: 44px;
+  }
+
+  .mobile-session-drawer .history-item {
+    min-height: 44px;
+  }
+
+  .mobile-session-drawer .menu-item {
+    min-height: 44px;
+  }
+
+  .mobile-session-drawer .user-profile-btn {
+    min-height: 48px;
+  }
+
+  .mobile-session-drawer .sidebar-user {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+
+  /* 触摸端没有 hover：会话行的「···」常显，并给足点击热区 */
+  .mobile-session-drawer .more-btn {
+    opacity: 1;
+    min-width: 44px;
+    min-height: 44px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    margin: -10px -12px -10px 0;
   }
 
   /* 弹窗：宽度收进视口，正文超高时内部滚动 */
