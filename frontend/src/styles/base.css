@@ -14,7 +14,7 @@
 html,
 body,
 #app {
-  height: 100vh;
+  height: 100%;
 }
 
 body {
@@ -30,7 +30,10 @@ button {
 
 .app-shell {
   display: flex;
+  /* 三级回退：旧浏览器 100vh → 支持 dvh 的移动端跟随地址栏 → JS 用 visualViewport 精确同步（键盘弹出） */
   height: 100vh;
+  height: 100dvh;
+  height: var(--app-height, 100dvh);
   overflow: hidden;
   position: relative;
 }
@@ -344,7 +347,10 @@ button {
   flex-direction: column;
   background: var(--chat-bg);
   position: relative;
-  min-width: 400px;
+  /* 允许窄屏收缩：桌面三栏靠 flex 分配，移动端不再被 400px 撑出横向滚动 */
+  min-width: 0;
+  /* 面板展开时对话区会被压到 0 宽，裁掉内部溢出，避免文字压在面板上 */
+  overflow: hidden;
 }
 
 .chat-header {
@@ -3310,6 +3316,7 @@ button {
   width: 100%;
   max-width: 600px;
   max-height: 88vh;
+  max-height: 88dvh;
   background: #fff;
   border-radius: 16px;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.18);
@@ -3742,7 +3749,149 @@ button {
   .sidebar-left {
     display: none;
   }
+  /* 侧栏隐藏后这个按钮没有可切换的对象，还会压住工具面板标题；抽屉化见 IMP-094 */
   .sidebar-toggle-btn {
-    left: 8px;
+    display: none;
+  }
+}
+
+/* ============================================================
+ * 移动端（<768px）基础适配 —— IMP-093 第一步
+ * 只解决「不溢出 / 不被键盘挡 / 不超宽 / 点得中」；
+ * 侧栏抽屉、底部面板等交互骨架见 IMP-094。
+ * ============================================================ */
+@media (max-width: 768px) {
+  /* 安全区：横屏时避让刘海，底部 home 条由输入区承接 */
+  .app-shell {
+    padding-left: env(safe-area-inset-left);
+    padding-right: env(safe-area-inset-right);
+  }
+
+  .chat-header {
+    height: 56px;
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  /* 窄屏优先保住标题，档案徽标让位 */
+  .chat-header .badge {
+    display: none;
+  }
+
+  .chat-scroll {
+    padding: 18px 14px;
+    gap: 18px;
+  }
+
+  /* 输入区：底部安全区 + 16px 字号（iOS 聚焦不自动放大） */
+  .chat-input-area {
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  }
+
+  .preset-chips-wrap {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin-bottom: 8px;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .preset-chips-wrap::-webkit-scrollbar {
+    display: none;
+  }
+
+  .chip {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 16px;
+  }
+
+  .input-wrap {
+    padding: 10px 12px;
+    border-radius: 14px;
+  }
+
+  .input-wrap textarea {
+    height: 36px;
+    font-size: 16px;
+  }
+
+  .send-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+  }
+
+  .suggest-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+  }
+
+  /* 正文引用上标：视觉尺寸不变，用伪元素把热区扩到约 39px */
+  .md .cite-ref {
+    position: relative;
+  }
+
+  .md .cite-ref::before {
+    content: '';
+    position: absolute;
+    inset: -12px;
+  }
+
+  /* 多列表格：窄屏改为横向滚动，避免被压成竖排 */
+  .md table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* 工具面板：窄屏占满对话区，避免 340px 内联宽度撑出视口（抽屉化见 IMP-094） */
+  .tool-panel.open {
+    width: calc(100vw - var(--tool-bar-w));
+  }
+
+  .tool-panel .panel-inner {
+    width: 100%;
+  }
+
+  .panel-close {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* 弹窗：宽度收进视口，正文超高时内部滚动 */
+  .el-dialog.el-dialog {
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px);
+    margin: 5vh auto;
+  }
+
+  .el-dialog.el-dialog .el-dialog__body {
+    max-height: calc(100dvh - 170px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .el-message-box.app-confirm-box {
+    max-width: calc(100vw - 32px);
+  }
+
+  /* 表单字号 16px，避免 iOS 聚焦自动放大 */
+  .el-input__inner,
+  .el-textarea__inner,
+  .el-select__placeholder {
+    font-size: 16px;
+  }
+
+  .modal-mask {
+    padding: 12px;
   }
 }

@@ -18,7 +18,7 @@
         ref="taEl"
         v-model="draft"
         rows="1"
-        placeholder="和助手聊聊，咨询配餐或营养建议"
+        :placeholder="placeholder"
         :disabled="sending"
         @input="autoGrow"
         @keydown="onKeydown"
@@ -45,6 +45,11 @@ const emit = defineEmits(['send', 'stop'])
 
 const draft = ref('')
 const taEl = ref(null)
+
+// 手机窄屏放不下 17 个字的占位文案（16px 字号会折成两行被裁），改用短句
+const placeholder = window.matchMedia?.('(max-width: 768px)').matches
+  ? '聊聊你的配餐需求'
+  : '和助手聊聊，咨询配餐或营养建议'
 
 /** 固定 5 个快捷，和 main.html 原型一致；后端 suggestions 不再往这里叠加 */
 const chips = PRESET_CHIPS
