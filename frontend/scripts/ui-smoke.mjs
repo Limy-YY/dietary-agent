@@ -370,7 +370,9 @@ try {
         const capCount = await allergy.locator('.pill-count').innerText()
         if (!/12\s*\/\s*12/.test(capCount)) throw new Error(`过敏原计数不符：${capCount}`)
         await pillInput.fill('芝麻')
-        await pillInput.press('Enter')
+        if (!(await allergy.locator('.pill-confirm').count())) throw new Error('缺少「添加」确认按钮')
+        await allergy.locator('.pill-confirm').click()
+        await page.waitForTimeout(200)
         if (await allergy.locator('.allergy-error').count()) throw new Error('过敏原成功添加后提示未清除')
         if (!(await allergy.locator('.pill', { hasText: '芝麻' }).count())) throw new Error('自定义过敏原未加入')
 

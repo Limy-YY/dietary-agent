@@ -20,7 +20,7 @@
           class="pill-input"
           placeholder="输入过敏原"
           :maxlength="maxLength"
-          :title="`回车确认，最多 ${maxLength} 个字符`"
+          :title="`回车或点「添加」确认，最多 ${maxLength} 个字符`"
           @input="emit('invalid', '')"
           @keydown.enter.prevent="confirmCustom('enter')"
           @blur="confirmCustom('blur')"
@@ -31,6 +31,14 @@
         >
           {{ draftChars }}/{{ maxLength }}
         </span>
+        <button
+          type="button"
+          class="pill-confirm"
+          @mousedown.prevent
+          @click="confirmCustom('button')"
+        >
+          添加
+        </button>
       </span>
       <button v-else type="button" class="pill-add" @click="startAdd">＋ 自定义</button>
     </template>
@@ -83,8 +91,8 @@ function startAdd() {
 
 function reject(message, source) {
   emit('invalid', message)
-  if (source === 'enter') {
-    // 回车被拒时保持输入态，方便用户直接修改
+  if (source !== 'blur') {
+    // 回车/点「添加」被拒时保持输入态，方便用户直接修改
     nextTick(() => inputEl.value && inputEl.value.focus())
     return
   }
@@ -93,16 +101,17 @@ function reject(message, source) {
 }
 
 function confirmCustom(source = 'enter') {
-  // 回车后输入框卸载会再触发一次 blur，必须阻止重复处理
+  // 回车/点击后输入框卸载会再触发一次 blur，必须阻止重复处理
   if (!adding.value) return
   const v = draft.value.trim()
 
   if (!v) {
-    // 失焦空值视为取消；只有回车提交空值才提示
-    if (source === 'enter') reject('请输入过敏原名称', source)
-    else {
+    // 失焦空值视为取消；回车或点「添加」提交空值才提示
+    if (source === 'blur') {
       draft.value = ''
       adding.value = false
+    } else {
+      reject('请输入过敏原名称', source)
     }
     return
   }
@@ -178,5 +187,21 @@ function confirmCustom(source = 'enter') {
 }
 .pill-count.over {
   color: #d14343;
+}
+
+.pill-confirm {
+  height: 31px;
+  padding: 0 12px;
+  border: 1px solid var(--brand);
+  border-radius: 999px;
+  background: var(--brand);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pill-confirm:hover {
+  background: var(--brand-hover);
 }
 </style>
