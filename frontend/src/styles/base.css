@@ -3768,11 +3768,11 @@ button {
   }
 
   /* 44px 按钮 + 22px 图标：图标可见描边距按钮边约 13.75px，
-     头部留 10px 后正好落在 24px 正文边距上；底边线去掉，顶部不再“封死” */
+     头部留 8px 后正好落在 22px 正文边距上；底边线去掉，顶部不再“封死” */
   .chat-header {
     height: 60px;
-    padding-left: 10px;
-    padding-right: 10px;
+    padding-left: 8px;
+    padding-right: 8px;
     border-bottom-color: transparent;
   }
 
@@ -3782,7 +3782,7 @@ button {
   }
 
   .chat-scroll {
-    padding: 24px;
+    padding: 24px 22px;
     gap: 24px;
   }
 
@@ -3794,7 +3794,7 @@ button {
   }
 
   /* AI 消息不加气泡：避免和用户绿色气泡重复。
-     呼吸感改由字号、行高和 24px 消息间距承担；文字仍落在 24px 正文边距上 */
+     呼吸感改由字号、行高和 24px 消息间距承担；文字仍落在 22px 正文边距上 */
   .msg.ai .bubble {
     font-size: 16px;
     line-height: 1.85;
@@ -3823,9 +3823,9 @@ button {
   }
 
   /* 输入区：底部安全区 + 16px 字号（iOS 聚焦不自动放大） */
-  /* 左右 24px 与正文 / 头部图标统一 */
+  /* 左右 22px 与正文 / 头部图标统一 */
   .chat-input-area {
-    padding: 12px 24px calc(12px + env(safe-area-inset-bottom));
+    padding: 12px 22px calc(12px + env(safe-area-inset-bottom));
   }
 
   .preset-chips-wrap {
