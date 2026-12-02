@@ -259,11 +259,21 @@ BEGIN
   IF v_n <> 222 THEN
     RAISE EXCEPTION '步骤数据应为 222 道，实为 % 道', v_n;
   END IF;
+  -- 基础菜必须存在；-LS 变体允许因基线差异缺失（下方 6b 会按基础菜派生）
   SELECT string_agg(s.dish_id, ', ' ORDER BY s.dish_id) INTO v_miss
   FROM _dish_steps s LEFT JOIN core.dish d ON d.dish_id = s.dish_id
-  WHERE d.dish_id IS NULL OR d.is_deleted;
+  WHERE (d.dish_id IS NULL OR d.is_deleted)
+    AND s.dish_id NOT LIKE '%-LS';
   IF v_miss IS NOT NULL THEN
-    RAISE EXCEPTION '以下目标菜不在 core.dish 或已停用：%', v_miss;
+    RAISE EXCEPTION '以下基础菜不在 core.dish 或已停用：%', v_miss;
+  END IF;
+
+  SELECT string_agg(s.dish_id, ', ' ORDER BY s.dish_id) INTO v_miss
+  FROM _dish_steps s LEFT JOIN core.dish d ON d.dish_id = s.dish_id
+  WHERE (d.dish_id IS NULL OR d.is_deleted)
+    AND s.dish_id LIKE '%-LS';
+  IF v_miss IS NOT NULL THEN
+    RAISE NOTICE '以下 -LS 变体不在 core.dish（基线差异），按库内基础菜派生：%', v_miss;
   END IF;
 END $$;
 
@@ -297,7 +307,39 @@ FROM (
 WHERE d.dish_id = sub.dish_id
   AND d.steps IS NULL;
 
--- 7. method_text 归一：DISH-179 的说明性文字收进 steps，做法名只留「开袋即食」
+-- 6b. 库内存在、但本脚本未覆盖的 -LS 变体：按基础菜派生（同步骤，精盐克数改为本菜）
+UPDATE core.dish d
+SET steps = (
+      SELECT array_agg(
+               replace(t.s,
+                 '精盐 ' || trim_scale(b.default_salt_g)::text || 'g',
+                 '精盐 ' || trim_scale(d.default_salt_g)::text || 'g')
+               ORDER BY t.ord)
+      FROM core.dish b
+      CROSS JOIN LATERAL unnest(b.steps) WITH ORDINALITY AS t(s, ord)
+      WHERE b.dish_id = replace(d.dish_id, '-LS', '')
+    ),
+    updated_at = now()
+WHERE d.dish_id LIKE '%-LS'
+  AND NOT d.is_deleted
+  AND (d.steps IS NULL OR cardinality(d.steps) = 0)
+  AND EXISTS (
+    SELECT 1 FROM core.dish b
+    WHERE b.dish_id = replace(d.dish_id, '-LS', '')
+      AND b.steps IS NOT NULL
+      AND cardinality(b.steps) > 0
+  );
+
+-- 7. method_text 归一：
+--    7a. 一律收为做法名（source_row.method），兼容旧基线把分步说明塞在 method_text 的情况；
+--    7b. DISH-179 的说明性文字收进 steps，做法名固定「开袋即食」。
+UPDATE core.dish
+SET method_text = source_row ->> 'method',
+    updated_at = now()
+WHERE NOT is_deleted
+  AND source_row ->> 'method' IS NOT NULL
+  AND method_text IS DISTINCT FROM (source_row ->> 'method');
+
 UPDATE core.dish
 SET method_text = '开袋即食',
     updated_at = now()
