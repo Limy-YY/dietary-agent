@@ -751,6 +751,24 @@
   3. 查看态缺项口径：文本类「未填写」、数值类「—」、能量目标「未计算」；昵称/头像仅作展示兜底，保存空值写 `null`。
   4. Mock 支持 `POST /api/__reset?profile=empty` 清空档案，`GET /profile` 空档案返回 404/1004；`PUT /profile` 与后端一致校验五个必填字段。
   5. `stores/profile.js` 的 `load()` 支持 `{ force: true }`，打开弹窗强制回源，避免 Agent 对话中更新档案后被缓存挡住。
-  6. 年龄/身高/体重改用 `el-input`（`inputmode` 数字键盘）+ 全角数字转半角净化，避免 `el-input-number` 的 `type=number` 在中文输入法/全角数字下吞键，并恢复与其他输入框一致的左对齐。
+  6. 年龄/身高/体重改用 `el-input`（`inputmode` 数字键盘）+ 全角数字转半角净化，避免 `el-input-number` 的 `type=number` 在中文输入法/全角数字下吞键，并恢复与其他输入框一致的左对齐；身高/体重纯数字占位在 1x/1.25x 缩放下比中文占位高 1px，按设备像素比在占位态做 1px 视觉补偿（填入数字后保持几何居中，1.5x 及以上不补偿以免过冲）。
   7. e2e 增加「空档案 → 1004 → 部分 PUT 1001 → 完整 PUT 成功且 activity 默认久坐少动」；UI 冒烟增加「空档案 → 空白表单 → 保存被 5 项高亮拦截 + 输入框左对齐/全角可输入」。
 - **验证**：`npm run build` 通过；mock 模式 e2e 17 项全过；空档案临时脚本验证空表单与 5 项高亮拦截；现有档案编辑回填真实值。
+
+## BUG-067 · 个人档案顶部「目标」与列表「健康目标」重复展示
+
+- **现象**：个人档案查看态，顶部 hero 卡片显示「目标：维持」，下方字段列表又出现一行「健康目标：维持」，同一个值重复展示。
+- **层面**：前端档案弹窗（`frontend/src/components/profile/ProfileModal.vue`）。
+- **根因**：hero 的 `目标：{{ goalLabel }}`（原第 42 行）与列表「健康目标」行（原第 67-72 行）绑定同一个 computed `goalLabel`，纯展示冗余；该结构继承自 HTML 原型（`原型演示/main.html:2881/2890`）。
+- **状态**：已修（2026-12-02）。
+- **修复**：删除列表中的「健康目标」行，保留顶部 hero 的「目标：…」摘要；`goalLabel` 仍供 hero 使用。
+- **验证**：查看态列表不再出现「健康目标」行，hero 目标正常显示；`npm run build` 通过。
+
+## BUG-068 · 未填档案昵称时弹窗显示「小膳」、左下角显示「游客」（展示名兜底链不一致）
+
+- **现象**：未填写档案昵称时，个人档案弹窗 hero 自动补「小膳」，但对话界面左下角用户区显示「游客」，同一用户两处名字不一致。
+- **层面**：前端 store 与两处展示（`frontend/src/stores/profile.js`、`frontend/src/components/profile/ProfileModal.vue`、`frontend/src/components/sidebar/SessionSidebar.vue`）。
+- **根因**：展示名有两个数据源、两条不一致的兜底链——档案昵称 `app.profile.name`（可空，未填保存为 `null`）与账号昵称 `app.user_account.nickname`（游客后端硬编码为「游客」，`backend/app/routers/auth.py:159`）。弹窗用 `p.name || '小膳'` 完全不看账号昵称；左下角用 `profile?.name || auth.user?.nickname || …`，游客落到「游客」。
+- **状态**：已修（2026-12-02）。
+- **修复**：`stores/profile.js` 新增唯一 `displayName` computed（档案昵称 → 账号昵称 → 用户名 → 小膳），弹窗 hero 与左下角用户区统一读取该值，删除各自重复的兜底链。
+- **验证**：游客未填昵称时两处均显示「游客」；填写档案昵称后两处同步更新；`npm run build` 通过。

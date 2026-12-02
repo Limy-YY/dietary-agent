@@ -75,9 +75,7 @@ const router = useRouter()
 const ui = useUi()
 const menuOpen = ref(false)
 
-const displayName = computed(
-  () => profile.profile?.name || auth.user?.nickname || auth.user?.username || '小膳'
-)
+const displayName = computed(() => profile.displayName)
 const displayAvatar = computed(() => profile.profile?.avatar || '🍃')
 const isImageAvatar = computed(() => String(displayAvatar.value || '').startsWith('data:image'))
 

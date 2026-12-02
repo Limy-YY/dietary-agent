@@ -1,8 +1,10 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { fetchProfile, updateProfile } from '@/api/profile.js'
+import { useAuthStore } from '@/stores/auth.js'
 
 export const useProfileStore = defineStore('profile', () => {
+  const auth = useAuthStore()
   const profile = ref(null)
   const loading = ref(false)
   // 至少有一次请求成功落定（含 1004→null 的「确认无档案」），用于区分「加载中 / 无档案」
@@ -15,7 +17,11 @@ export const useProfileStore = defineStore('profile', () => {
   // 登出/切号后递增，丢弃旧账号的请求结果
   let epoch = 0
 
-  const name = computed(() => profile.value?.name || '小膳')
+  // 唯一展示名：档案昵称 → 账号昵称 → 用户名 → 品牌兜底。
+  // 弹窗 hero 与左下角用户区都读这里，避免两处兜底链不一致（BUG-068）。
+  const displayName = computed(
+    () => profile.value?.name || auth.user?.nickname || auth.user?.username || '小膳'
+  )
   const avatar = computed(() => profile.value?.avatar || '🍃')
   const goalText = computed(() => profile.value?.goal_name || '')
   const targetKcal = computed(() => {
@@ -96,7 +102,7 @@ export const useProfileStore = defineStore('profile', () => {
     loaded,
     saving,
     error,
-    name,
+    displayName,
     avatar,
     goalText,
     targetKcal,

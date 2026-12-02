@@ -38,7 +38,7 @@
             <span v-else>{{ p.avatar || '🍃' }}</span>
           </div>
           <div>
-            <div class="ph-name">{{ p.name || '小膳' }}</div>
+            <div class="ph-name">{{ profile.displayName }}</div>
             <div class="ph-sub">目标：<span class="ph-goal">{{ goalLabel }}</span></div>
           </div>
         </div>
@@ -63,12 +63,6 @@
           <div class="pf-li">
             <span class="pf-k">BMI</span>
             <span class="pf-v">{{ profile.bmi || '—' }}</span>
-          </div>
-          <div class="pf-li">
-            <span class="pf-k">健康目标</span>
-            <div class="pf-v pf-tags">
-              <span class="pf-tag">{{ goalLabel }}</span>
-            </div>
           </div>
           <div class="pf-li">
             <span class="pf-k">活动水平</span>
@@ -168,6 +162,7 @@
             <el-form-item label="身高（cm）" required :class="{ 'pf-hl': isHl('height_cm') }">
               <el-input
                 v-model="form.height_cm"
+                class="pf-num-input"
                 inputmode="decimal"
                 placeholder="请输入身高"
                 style="width: 100%"
@@ -179,6 +174,7 @@
             <el-form-item label="体重（kg）" required :class="{ 'pf-hl': isHl('weight_kg') }">
               <el-input
                 v-model="form.weight_kg"
+                class="pf-num-input"
                 inputmode="decimal"
                 placeholder="请输入体重"
                 style="width: 100%"
@@ -694,6 +690,18 @@ onMounted(loadConditionCatalog)
   margin-top: 4px;
   font-size: 12px;
   color: var(--text-sub, #999);
+}
+
+/*
+ * 身高/体重是纯数字输入，14px 中文占位在 30px 行高下视觉重心比年龄栏高 1px。
+ * 只在「占位态」做 1px 视觉补偿；填入数字后保持几何居中。
+ * 1.5x 及以上缩放时本来就没有这 1px 偏差，补偿反而会过冲，因此按设备像素比关闭。
+ */
+@media (max-resolution: 1.49dppx) {
+  .pf-num-input :deep(.el-input__inner:placeholder-shown) {
+    position: relative;
+    top: 1px;
+  }
 }
 
 .form-error {
