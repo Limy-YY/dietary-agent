@@ -109,12 +109,56 @@ export function normalizeNutritionTips(list) {
     .filter(Boolean)
 }
 
-/** F5（IMP-063）：结构化引用归一化为 {id,title,source,source_id,url,snippet,domain}，供正文上标 / 悬浮气泡 / 来源卡使用 */
+const QUOTE_MATCHES = new Set(['claim', 'query', 'snippet', 'reference', 'notice'])
+
+/** 引用摘录归一化：未知 match 降级为 snippet，不把未识别状态说成“精确匹配” */
+function normalizeQuote(q) {
+  if (q == null || typeof q !== 'object') return null
+  const quote = str(pick(q, 'quote'), '')
+  if (!quote) return null
+  const match = str(pick(q, 'match'), 'snippet')
+  return {
+    occurrence: numOrNull(pick(q, 'occurrence')),
+    quote,
+    locator: str(pick(q, 'locator'), ''),
+    match: QUOTE_MATCHES.has(match) ? match : 'snippet'
+  }
+}
+
+function normalizeReference(ref) {
+  if (ref == null || typeof ref !== 'object') return null
+  const headline = str(pick(ref, 'headline'), '')
+  if (!headline && pick(ref, 'value') == null) return null
+  return {
+    nutrient_id: str(pick(ref, 'nutrient_id'), ''),
+    name_zh: str(pick(ref, 'name_zh'), ''),
+    unit: str(pick(ref, 'unit'), ''),
+    age_group: str(pick(ref, 'age_group'), ''),
+    sex: str(pick(ref, 'sex'), ''),
+    reference_type: str(pick(ref, 'reference_type'), ''),
+    value: numOrNull(pick(ref, 'value')),
+    ul: numOrNull(pick(ref, 'ul')),
+    headline
+  }
+}
+
+/** F5（IMP-063）：结构化引用归一化，供正文上标 / 悬浮气泡 / 来源卡使用 */
 export function normalizeSources(list) {
   return arr(list)
     .map((s, i) => {
       if (s == null || typeof s !== 'object') return null
       const url = str(pick(s, 'url', 'source_url', 'link'), '')
+      const seen = new Set()
+      const quotes = arr(pick(s, 'quotes'))
+        .map(normalizeQuote)
+        .filter(Boolean)
+        .sort((a, b) => (a.occurrence || 0) - (b.occurrence || 0))
+        .filter((q) => {
+          if (q.occurrence == null) return true
+          if (seen.has(q.occurrence)) return false
+          seen.add(q.occurrence)
+          return true
+        })
       return {
         id: str(pick(s, 'id', 'source_id', 'doc_id'), String(i + 1)),
         title: str(pick(s, 'title'), ''),
@@ -123,7 +167,11 @@ export function normalizeSources(list) {
         source_id: str(pick(s, 'source_id'), ''),
         url,
         snippet: str(pick(s, 'snippet', 'content', 'summary'), ''),
-        domain: str(pick(s, 'domain'), '') || domainOfUrl(url)
+        domain: str(pick(s, 'domain'), '') || domainOfUrl(url),
+        kind: str(pick(s, 'kind'), ''),
+        quotes,
+        fallback_quote: normalizeQuote(pick(s, 'fallback_quote')),
+        reference: normalizeReference(pick(s, 'reference'))
       }
     })
     .filter(Boolean)

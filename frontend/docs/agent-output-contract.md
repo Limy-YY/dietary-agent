@@ -32,9 +32,15 @@
 >
 > 生成来源：文本类回答（`rag_qa` / `reverse_nutrition` / `explain` / `report`）由 LLM 根据本轮问题、回答依据、结构化产物与档案/方案状态动态生成 2~3 条（IMP-084）；LLM 不可用、超时、返回不足 2 条时回退确定性规则表。配餐/换菜/确认等卡片动作仍用确定性 chip。生成与正文流式并行，不增加首字延迟。
 >
-> `done` 还可带 `sources: object[]`（结构化引用，可选）与 `sections: object[]`（结构化分节，可选）。`sources` 条目形如 `{id,title,source,source_id,url,snippet}`：前端把正文 `[n]` 渲染成上标数字，hover/focus/触屏点击弹出气泡（标题+摘要+机构/文号+原文链接）；文末「参考来源 · N」默认折叠，只列正文实际引用的条目并按首次引用顺序重排编号（IMP-063）。`source_id` 是无 URL 来源的文号（如 `DG-2022` / `DRIs 2023`），前端用它替代死链展示。前端只渲染 `n ≤ sources.length` 的引用；超出范围的编号（如模型误用文档 ID 的 `[15]`）直接丢弃，不暴露给用户。
+> `done` 还可带 `sources: object[]`（结构化引用，可选）与 `sections: object[]`（结构化分节，可选）。`sources` 条目在 `{id,title,source,source_id,url,snippet}` 基础上新增：
+> - `kind`：`doc | nutrient | reference | notice | symptom`；
+> - `fallback_quote`：`{quote,locator,match}`，正文流开始前按用户问题选出的兜底摘录；
+> - `quotes[]`：`{occurrence,quote,locator,match}`，`occurrence` 是该来源在正文中第几次被引用（1-based），`match` 取 `claim`（与这句话最相关）/ `query`（与问题最相关）/ `snippet`（未定位到，展示资料开头）/ `reference`（结构化参考值）/ `notice`（库内暂无参考值）；
+> - `reference`（仅 `kind=reference`）：`{headline,reference_type,value,ul,unit,age_group,sex,...}`，前端直接展示 RNI/AI 与 UL，不自行换算。
 >
-> `message` 事件也可只带 `sources: object[]`（正文流开始前下发）：前端收到后立即建立引用映射，流式期间 `[n]` 就能渲染成上标气泡，不必等 `done`；`done.sources` 保留一份兜底。Agent 在 `agent.run()` 完成检索后、正文 token 开始前下发该帧。
+> `quote` 必须是原文精确子串；`reference` / `notice` 明确标注，不冒充原文摘录。同一句（`。！？!?` / 换行分隔）内同一来源的重复 `[n]` 前端只渲染第一次，避免「同一句两个分句各标一次」的视觉重复；`occurrence` 仍按原文出现次数计数，保证后续句子的 quotes 不串位。前端把正文 `[n]` 渲染成上标数字，hover/focus/触屏点击弹出气泡（原文摘录 + locator + match 标签 + 机构/文号 + 原文链接）；文末「参考来源 · N」默认折叠，只列正文实际引用的条目并按首次引用顺序重排编号（IMP-063）。`source_id` 是无 URL 来源的文号（如 `DG-2022` / `DRIs 2023`），前端用它替代死链展示。前端只渲染 `n ≤ sources.length` 的引用；超出范围的编号（如模型误用文档 ID 的 `[15]`）直接丢弃，不暴露给用户。旧消息没有 `quotes/fallback_quote` 时回退到 `snippet`，不报错。
+>
+> `message` 事件也可只带 `sources: object[]`：正文流开始前先发一帧（`quotes=[]`、`fallback_quote` 可用），前端流式期间即可建立引用映射；正文流结束后再发一帧（按每处 `[n]` 的 `quotes` 填充），`done.sources` 与最后一帧一致并落库。
 
 约束：
 
@@ -206,6 +212,11 @@
 | 方法 | 路由 | 成功 `data` | 备注 |
 |---|---|---|---|
 | GET | `/api/health` | `{contract:"v1.2", mock:true}` | 探活 |
+| POST | `/api/auth/register` | `{token, user}` | 注册并登录；用户名重复 `1005`，参数非法 `1001` |
+| POST | `/api/auth/login` | `{token, user}` | 用户名/密码登录；错误 `1006`，禁用 `1007` |
+| POST | `/api/auth/guest` | `{token, user}` | 游客体验：临时访客账号（无密码） |
+| GET | `/api/auth/me` | `{user_id, username, nickname, is_guest}` | 当前账号；账号不存在 401/`1002` |
+| POST | `/api/auth/logout` | `null` | 无状态登出（前端清 token） |
 | GET | `/api/profile` | Profile 对象（11 字段 + `goal_name` + `target_calories`） | `target_calories` 只读，后端按 BMR×1.4 计算 |
 | PUT | `/api/profile` | 同上 | 只接受 11 个可写字段；非法值 `1001` |
 | GET | `/api/meal-plan/current` | CurrentPlan；无方案 `data:null` | 前端按空态处理 |
@@ -234,6 +245,9 @@
 | 1002 | 未登录/登录失效 | 提示 + 清 token + 广播登录失效 |
 | 1003 | 无权限 / 资源不属于当前用户 | 提示，不重试 |
 | 1004 | 资源不存在 / 报告未生成 | 面板空态；不弹全局错误 |
+| 1005 | 用户名已被占用 | 注册页内联提示 |
+| 1006 | 用户名或密码错误 | 登录页内联提示，不触发全局登出 |
+| 1007 | 账号已被禁用 | 登录页内联提示 |
 | 2001 | 确定性计算失败（BMR / 宏量 / 微量 / 油盐异常） | 可重试（提示重试） |
 | 2002 | 智能体调用失败（LLM 失败或超时） | 可重试 |
 | 2003 | 结构化输出校验失败（重试后降级纯文本） | 可重试，保留文本 |

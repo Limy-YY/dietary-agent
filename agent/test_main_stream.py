@@ -135,6 +135,65 @@ class FollowupStreamTests(unittest.TestCase):
 
         self.assertEqual(asyncio.run(drive()), ["兜底A", "兜底B"])
 
+    def test_refines_sources_after_body_stream(self):
+        """正文前发 query 兜底 sources，正文后补一帧 per-citation quotes。"""
+        reference = {
+            "id": 1,
+            "title": "营养参考值：铁（女）",
+            "source": "中国营养学会",
+            "source_id": "DRIs 2023",
+            "url": None,
+            "snippet": "RNI 18 mg/天；UL 42 mg/天",
+            "kind": "reference",
+            "fallback_quote": {
+                "quote": "女性（18-29岁）每天 18 mg",
+                "locator": "营养参考值",
+                "match": "reference",
+            },
+            "quotes": [],
+            "reference": {
+                "headline": "女性（18-29岁）每天 18 mg",
+                "age_group": "18-29",
+                "reference_type": "RNI",
+                "value": 18,
+                "ul": 42,
+                "unit": "mg",
+            },
+        }
+        result = {
+            "narration": {"messages": [], "temperature": 0.6, "fallback": ""},
+            "sources": [reference],
+            "_citation_docs": {
+                "1": {
+                    "content": "RNI 18 mg/天；UL 42 mg/天",
+                    "segments": [],
+                    "query_best": None,
+                }
+            },
+            "blocks": [],
+            "suggestions": [],
+            "_suggestions_context": {
+                "turn": {"kind": "rag_qa", "has_profile": True, "has_plan": False},
+                "prev_suggestions": [],
+            },
+        }
+        with patch.object(agent_module, "run", return_value=result), \
+             patch.object(agent_module, "stream_reply",
+                          side_effect=lambda narration: iter(["成年女性每天需要 18 mg 铁[1]。"])), \
+             patch.object(agent_module, "build_suggestions", return_value=[]):
+            req = agent_main.AgentChatRequest(user_id="u1", message="铁每天需要多少")
+            events = _parse_sse(asyncio.run(_drive(req)))
+
+        source_frames = [d for e, d in events if e == "message" and "sources" in d]
+        self.assertEqual(len(source_frames), 2)
+        self.assertEqual(source_frames[0]["sources"][0]["quotes"], [])
+        self.assertEqual(source_frames[1]["sources"][0]["quotes"][0]["match"], "reference")
+        done = [d for e, d in events if e == "done"][-1]
+        self.assertEqual(
+            done["sources"][0]["quotes"][0]["quote"], "女性（18-29岁）每天 18 mg"
+        )
+        self.assertNotIn("_citation_docs", json.dumps(events, ensure_ascii=False))
+
     def test_quick_actions_skips_followup(self):
         result = {
             "text": "请选择处理方式",

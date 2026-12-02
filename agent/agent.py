@@ -2218,7 +2218,7 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
         narration = _llm_reply(
             SYSTEM_INSTRUCTION
             + "\n针对症状咨询：像营养师那样给出可能的营养线索，结合生活实例，措辞用「可能缺乏 / 建议关注」，不给定论；"
-              "如需标注资料引用，只能使用资料前的 [1]~[N] 编号，不要使用来源编号或文档 ID。"
+              "如需标注资料引用，只能使用资料前的 [1]~[N] 编号，不要使用来源编号或文档 ID；同一句内同一来源只标一次。"
               "不要输出免责声明或「来源」小节（系统会统一附加）。结尾针对用户情况追问一句。" + _FMT + _QA_TONE,
             (f"{constraints}\n\n" if constraints else "")
             + f"症状：{message}\n检索线索：{content or '无'}",
@@ -2285,6 +2285,7 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
             SYSTEM_INSTRUCTION
             + "\n你是专业营养师。用下方资料自然回答，结合生活实例，不要逐句打断；"
               "结论后标注 [n] 引用即可，只能使用资料前的 [1]~[N] 编号；不要使用「来源编号」、文档 ID 或列表之外的编号（如 [15]）。"
+              "同一句内同一来源只标一次：如果一个句子的多个分句都来自同一来源，只在最需要的一处分句标注，不要重复同一编号。"
               "不要自己写「来源 / 参考文献」小节（来源由系统统一附加）。"
               "资料里出现的参考值数值（如「成人每天 800mg」）可以直接引用，但不得自行推算。"
               "结尾针对用户情况追问一句。注意双口径（生重/成品）与油盐话术。" + _FMT + _QA_TONE,

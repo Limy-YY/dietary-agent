@@ -23,8 +23,10 @@ from starlette.concurrency import run_in_threadpool
 
 import agent
 import backend_client
+import citations
 import config
 
+logger = logging.getLogger(__name__)
 app = FastAPI(title="膳食搭配智能体 - Agent 服务", version="0.1.0")
 logger = logging.getLogger(__name__)
 
@@ -184,12 +186,15 @@ async def _stream(req: AgentChatRequest):
         # A10：sources 先于正文下发。agent.run() 此时已完成检索，sources 已在 result 里；
         # 前端据此在流式期间就能把 [n] 渲染成上标气泡，不必等 done（避免先露 [1] 再跳变）。
         sources = result.get("sources") or []
+        # 内部全文只用于正文结束后的 claim 匹配，绝不随 sources 下发。
+        citation_docs = result.pop("_citation_docs", None)
         if sources and not req.silent:
             yield _sse("message", {"sources": sources})
 
         # 正文先行：narration 走真 token 流（LLM stream=True），否则整段下发固定文本。
         # 先说话、再落卡，避免「静默蹦卡」的突兀感（对齐主流客户端：文字先导，产物随后淡入）。
         # silent：静默按钮动作直接跳过叙事（前端已丢弃正文），落卡 + done 即可。
+        text_parts: list[str] = []
         narration = result.get("narration")
         if narration is not None and not req.silent:
             # 工具已跑完，进入「组织回复」阶段：覆盖最后一条工具状态，填补 LLM 首 token 前的空档
@@ -208,15 +213,32 @@ async def _stream(req: AgentChatRequest):
                 tok = await token_q.get()
                 if tok is None:
                     break
+                text_parts.append(tok)
                 yield _sse("message", {"delta": tok})
 
             suffix = result.get("suffix")
             if suffix:
+                text_parts.append(suffix)
                 yield _sse("message", {"delta": suffix})
         elif narration is None and not req.silent:
             text = result.get("text") or ""
             if text:
+                text_parts.append(text)
                 yield _sse("message", {"delta": text})
+
+        # A10：正文流结束后，按每处 [n] 的 claim 选出对应原文摘录，补发一帧 sources。
+        # 流式期间前端先用 fallback_quote；这里把精确 quotes 覆盖上去。
+        full_text = "".join(text_parts)
+        if sources and citation_docs and full_text.strip() and not req.silent:
+            try:
+                refined = citations.refine_sources(
+                    sources, citation_docs, full_text, req.message
+                )
+                if refined:
+                    sources = refined
+                    yield _sse("message", {"sources": sources})
+            except Exception:  # noqa: BLE001
+                logger.exception("引用摘录匹配失败，保留 fallback sources")
 
         # 结构化 block 随后落（后端 chat.py 归一成 artifact；前端卡片淡入）
         blocks = result.get("blocks") or []

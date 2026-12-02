@@ -58,6 +58,26 @@ class ChatCardContext(unittest.TestCase):
         self.assertEqual(done['sections'], secs)
         self.assertEqual(done['suggestions'], ['下一步'])
 
+    def test_late_sources_frame_overwrites_early_sources(self):
+        # 引用摘录：正文前发 query 兜底 sources，正文后补 per-citation quotes；
+        # 后端要透传两帧，done 采用最后一帧。
+        early = [{'id': 1, 'snippet': '早期兜底'}]
+        late = [{'id': 1, 'snippet': '早期兜底', 'quotes': [
+            {'occurrence': 1, 'quote': '原文摘录', 'locator': '第 1 句', 'match': 'claim'}
+        ]}]
+        events, _ = self.request(
+            {'meal_plan_id': 101, 'slots': []}, 'confirm',
+            lambda *args: iter([
+                ('message', {'sources': early}),
+                ('message', {'type': 'text', 'content': '正文[1]'}),
+                ('message', {'sources': late}),
+            ]),
+        )
+        source_frames = [d for name, d in events if name == 'message' and 'sources' in d]
+        self.assertEqual(source_frames, [{'sources': early}, {'sources': late}])
+        self.assertEqual(events[-1][0], 'done')
+        self.assertEqual(events[-1][1]['sources'], late)
+
     def test_missing_or_foreign_plan_stops_before_agent(self):
         events,count = self.request(None,'confirm',lambda *args: iter([]))
         self.assertEqual(count,0)

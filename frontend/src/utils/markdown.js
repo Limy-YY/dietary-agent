@@ -137,13 +137,44 @@ md.inline.ruler.before('link', 'citation_ref', (state, silent) => {
     return false
   }
 
+  const env = state.env || (state.env = {})
+  if (!env.__citeCounts) env.__citeCounts = Object.create(null)
+  // occurrence 始终按原文出现次数递增（含同一句的重复标注），与 Agent 的 scan 保持一致
+  env.__citeCounts[n] = (env.__citeCounts[n] || 0) + 1
+  const occurrence = env.__citeCounts[n]
+
+  // 同一句（。！？!?\n 之间）内同一来源只渲染第一次，避免「分句各标一次」的视觉重复；
+  // 但计数仍递增，后续句子的 occurrence 不会串位。
+  const sentenceKey = Math.max(
+    src.lastIndexOf('。', start),
+    src.lastIndexOf('！', start),
+    src.lastIndexOf('？', start),
+    src.lastIndexOf('!', start),
+    src.lastIndexOf('?', start),
+    src.lastIndexOf('\n', start)
+  )
+  if (env.__citeSentenceKey !== sentenceKey) {
+    env.__citeSentenceKey = sentenceKey
+    env.__citeSeen = new Set()
+  }
+  if (!env.__citeSeen) env.__citeSeen = new Set()
+  if (env.__citeSeen.has(n)) {
+    if (!silent) {
+      const token = state.push('citation_duplicate', '', 0)
+      token.content = ''
+    }
+    state.pos = after
+    return true
+  }
+  env.__citeSeen.add(n)
+
   if (!silent) {
     // citeMap：检索原编号 → 展示编号（按首次引用顺序重排，避免 1、2、4 断档）
-    const citeMap = state.env?.citeMap
+    const citeMap = env.citeMap
     const displayN = citeMap && typeof citeMap.get === 'function' ? (citeMap.get(n) ?? n) : n
     const token = state.push('citation_ref', '', 0)
     token.content = String(displayN)
-    token.meta = { n, displayN }
+    token.meta = { n, displayN, occurrence }
   }
   state.pos = after
   return true
@@ -152,11 +183,14 @@ md.inline.ruler.before('link', 'citation_ref', (state, silent) => {
 md.renderer.rules.citation_ref = (tokens, idx) => {
   const n = tokens[idx].meta?.n ?? tokens[idx].content
   const displayN = tokens[idx].meta?.displayN ?? n
-  return `<sup class="cite-ref" data-cite="${n}" tabindex="0" role="button" aria-label="引用 ${displayN}">${displayN}</sup>`
+  const occurrence = tokens[idx].meta?.occurrence ?? 1
+  return `<sup class="cite-ref" data-cite="${n}" data-occurrence="${occurrence}" tabindex="0" role="button" aria-label="引用 ${displayN}">${displayN}</sup>`
 }
 
 // 超出本轮来源数量的编号（如模型误用 doc_id 的 [15]）不渲染
 md.renderer.rules.citation_invalid = () => ''
+// 同一句内同一来源的重复标注不渲染（occurrence 仍按原文计数）
+md.renderer.rules.citation_duplicate = () => ''
 
 export function renderMarkdown(text, env = {}) {
   if (!text) return ''

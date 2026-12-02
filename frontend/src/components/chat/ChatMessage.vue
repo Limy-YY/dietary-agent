@@ -138,10 +138,36 @@
       >
         <div class="cite-popover-head">
           <span class="cite-popover-badge">{{ badgeOf(popover.source) }}</span>
+          <span class="cite-popover-ref">引用 {{ citationMap.get(Number(popover.n)) || popover.n }}</span>
           <span v-if="popover.source.domain" class="cite-popover-domain">{{ popover.source.domain }}</span>
+          <span v-else-if="popover.source.source_id" class="cite-popover-domain">{{ popover.source.source_id }}</span>
         </div>
         <div class="cite-popover-title">{{ displayTitle(popover.source) }}</div>
-        <div v-if="popover.source.snippet" class="cite-popover-snippet">{{ popover.source.snippet }}</div>
+
+        <template v-if="popover.source.kind === 'reference' && popover.source.reference">
+          <div class="cite-reference-headline">{{ popover.source.reference.headline || popover.quote?.quote }}</div>
+          <div class="cite-reference-values">
+            <span v-if="popover.source.reference.reference_type">
+              {{ popover.source.reference.reference_type }}
+              {{ fmtRefValue(popover.source.reference.value) }}
+              {{ popover.source.reference.unit }}/天
+            </span>
+            <span v-if="popover.source.reference.ul != null">
+              UL {{ fmtRefValue(popover.source.reference.ul) }} {{ popover.source.reference.unit }}/天
+            </span>
+          </div>
+        </template>
+
+        <template v-else-if="popover.quote">
+          <blockquote class="cite-quote">“{{ popover.quote.quote }}”</blockquote>
+          <div class="cite-quote-meta">
+            <span class="cite-match" :class="`cite-match-${popover.quote.match}`">{{ matchLabel(popover.quote.match) }}</span>
+            <span v-if="displayLocator(popover.quote.locator)" class="cite-locator">· {{ displayLocator(popover.quote.locator) }}</span>
+          </div>
+        </template>
+
+        <div v-else-if="popover.source.snippet" class="cite-popover-snippet">{{ popover.source.snippet }}</div>
+
         <div class="cite-popover-foot">
           <span class="cite-popover-origin" :title="displayOrigin(popover.source)">{{ displayOrigin(popover.source) }}</span>
           <a
@@ -151,7 +177,6 @@
             rel="noopener noreferrer"
             class="cite-popover-link"
           >打开原文 ↗</a>
-          <span v-else class="cite-popover-nolink">文内资料</span>
         </div>
       </div>
     </Teleport>
@@ -159,7 +184,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import RendererHost from '@/components/renderer/RendererHost.vue'
 import ClarifyBlock from './ClarifyBlock.vue'
 import { renderMarkdown } from '@/utils/markdown.js'
@@ -174,7 +199,7 @@ defineEmits(['phrase', 'retry'])
 const rootRef = ref(null)
 const expanded = ref(false)
 const flashId = ref('')
-const popover = reactive({ open: false, n: null, source: null, style: {} })
+const popover = reactive({ open: false, n: null, occurrence: 1, quote: null, source: null, style: {} })
 
 let activeChip = null
 let showTimer = 0
@@ -224,6 +249,55 @@ function sourceFor(n) {
   return list[Number(n) - 1] || list.find((s) => String(s.id) === String(n)) || null
 }
 
+/** 同一来源第 k 次出现的 [n]：按 DOM 顺序数同 data-cite 的上标，与 Agent 的文本顺序一致 */
+function occurrenceOf(chip, n) {
+  const scope = chip.closest?.('.md') || rootRef.value
+  if (!scope) return 1
+  const chips = scope.querySelectorAll(`.cite-ref[data-cite="${String(n)}"]`)
+  let k = 0
+  for (const el of chips) {
+    if (el === chip) return k + 1
+    k += 1
+  }
+  return 1
+}
+
+/** 优先取 occurrence 对应的 quote；异常时按 quotes[0] → fallback → snippet 降级 */
+function quoteFor(source, occurrence) {
+  const quotes = source?.quotes || []
+  const hit = quotes.find((q) => Number(q.occurrence) === Number(occurrence))
+  if (hit) return hit
+  if (quotes.length) return quotes[0]
+  if (source?.fallback_quote) return source.fallback_quote
+  if (source?.snippet) return { quote: source.snippet, locator: '资料开头', match: 'snippet' }
+  return null
+}
+
+function matchLabel(match) {
+  return {
+    claim: '原文摘录',
+    query: '按你的问题匹配',
+    snippet: '未找到对应原句，展示资料开头',
+    reference: '参考值',
+    notice: '库内暂无参考值'
+  }[match] || ''
+}
+
+/** 资料定位只给用户看小节名；「补充资料 ·」「第 N 句」是内部溯源信息 */
+function displayLocator(locator) {
+  return String(locator || '')
+    .replace(/^补充资料\s*·\s*/, '')
+    .replace(/\s*·\s*第\s*\d+(?:\s*[–-]\s*\d+)?\s*句(?:（含前句）)?\s*$/, '')
+    .replace(/^第\s*\d+(?:\s*[–-]\s*\d+)?\s*句(?:（含前句）)?\s*$/, '')
+    .trim()
+}
+
+function fmtRefValue(value) {
+  if (value == null || value === '') return '—'
+  const num = Number(value)
+  return Number.isInteger(num) ? String(num) : String(value)
+}
+
 function displayTitle(s) {
   return s?.title || s?.source || s?.url || '来源'
 }
@@ -247,6 +321,9 @@ function badgeOf(s) {
   const id = String(s.source_id || '')
   const source = String(s.source || '')
   const domain = String(s.domain || '')
+  if (s.kind === 'reference') return '营养参考值'
+  if (s.kind === 'notice') return '提示'
+  if (s.kind === 'symptom') return '症状线索'
   if (id.startsWith('DG-') || source.includes('膳食指南')) return '膳食指南'
   if (id.includes('DRIs') || source.includes('参考摄入量')) return '营养参考值'
   if (id.startsWith('NHC') || source.includes('食养指南')) return '食养指南'
@@ -300,10 +377,14 @@ function showFor(chip) {
   const n = Number(chip.dataset.cite)
   const src = sourceFor(n)
   if (!src) return
+  // 优先用 markdown 规则写入的原始 occurrence（含同句重复计数），避免与 Agent 的 quotes 串位
+  const occurrence = Number(chip.dataset.occurrence) || occurrenceOf(chip, n)
   clearTimeout(hideTimer)
   activeChip = chip
   popover.n = n
+  popover.occurrence = occurrence
   popover.source = src
+  popover.quote = quoteFor(src, occurrence)
   popover.style = positionFor(chip)
   popover.open = true
 }
@@ -322,6 +403,7 @@ function hideNow() {
   clearTimeout(hideTimer)
   popover.open = false
   popover.source = null
+  popover.quote = null
   activeChip = null
 }
 
@@ -422,6 +504,22 @@ onBeforeUnmount(() => {
   clearTimeout(hideTimer)
   clearTimeout(flashTimer)
 })
+
+// 第二帧 sources 到达时，按当前 n / occurrence 刷新已打开的 popover
+watch(
+  () => props.message.sources,
+  () => {
+    if (!popover.open) return
+    const src = sourceFor(popover.n)
+    if (!src) {
+      hideNow()
+      return
+    }
+    popover.source = src
+    popover.quote = quoteFor(src, popover.occurrence)
+  },
+  { deep: true }
+)
 
 // 思考记录：过滤掉「理解需求 / 读取档案 / 整理回复」这类元步骤，只留核心动作，折叠成一行「已X」
 const META_STEPS = ['正在理解你的需求', '正在读取档案', '正在整理回复']
@@ -628,11 +726,66 @@ const showSuggestions = computed(
   white-space: nowrap;
 }
 
+.cite-popover-ref {
+  flex: none;
+  color: var(--text-sub, #9a9a9a);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
 .cite-popover-title {
   color: var(--text-main, #1a1a1a);
   font-size: 13.5px;
   font-weight: 650;
   line-height: 1.5;
+}
+
+/* 原文摘录：气泡的视觉主角 */
+.cite-quote {
+  margin: 2px 0 0;
+  padding: 8px 11px;
+  border-left: 3px solid var(--brand-medium, #dce8df);
+  border-radius: 0 8px 8px 0;
+  background: var(--brand-light, #eef3ee);
+  color: var(--text-main, #1a1a1a);
+  font-size: 13px;
+  line-height: 1.75;
+  max-height: 7.5em;
+  overflow-y: auto;
+  white-space: normal;
+}
+
+.cite-quote-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--text-sub, #9a9a9a);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.cite-match { font-weight: 600; }
+.cite-match-claim { color: var(--brand-hover, #3d6a4b); }
+.cite-match-query { color: #6b7f72; }
+.cite-match-snippet { color: #a06a1f; }
+.cite-match-reference { color: var(--brand-hover, #3d6a4b); }
+.cite-match-notice { color: #a06a1f; }
+.cite-locator { color: var(--text-sub, #9a9a9a); }
+
+.cite-reference-headline {
+  color: var(--text-main, #1a1a1a);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+
+.cite-reference-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: var(--brand-hover, #3d6a4b);
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
 .cite-popover-snippet {
