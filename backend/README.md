@@ -70,7 +70,7 @@ backend/
 | API-11 | GET /api/ingredients/search?q=&limit= | 食材搜索，含 `purine_level / sfa_g / iodine_ug / data_quality / source_note` |
 | API-12 | GET /api/dishes/search?q=&exclude_allergies= | 菜式搜索，过敏原三态判定（decision / reason） |
 | API-14 | POST /api/agent/chat（SSE） | 五事件 message / artifact / clarify / error / done（契约 §2.7 无 `session`）；已代理 Agent 服务（`AGENT_BASE_URL`，默认 `http://127.0.0.1:8001`），Agent 不可用时降级为 clarify / 文本兜底 |
-| API-15 | POST /api/agent/rag-query | 知识检索：pgvector 向量 + 关键词 RRF 混合检索 + IMP-089 结果侧相关性门槛；`method` 如实反映实际路径（`hybrid_rrf` / `rrf_text_only` / `keyword_fallback` / `reference_only` / `no_hit` / `func_missing`） |
+| API-15 | POST /api/agent/rag-query | 知识检索：pgvector 向量 + 关键词 RRF 混合检索 + IMP-089 结果侧相关性门槛 + IMP-088 食材每 100g 成分召回；`method` 如实反映实际路径（`hybrid_rrf` / `rrf_text_only` / `keyword_fallback` / `reference_only` / `food_only` / `food_reference_only` / `no_hit` / `func_missing`） |
 | API-16 | POST /api/agent/reverse-nutrition | 反向营养，附就医提示（`symptom_nutrient_map` 待数据岗补表） |
 | API-17/18/19 | GET /api/condition-rules/catalog · /production · POST /evaluate | 疾病规则目录（含审核状态）/ 正式规则 / 生产评估 |
 | 病种字典 | GET /api/conditions · /api/conditions/catalog | 档案三态选择 `condition_id` 的取值域，读 `core.health_condition`（与 `/condition-rules/catalog` 的规则目录不同）；数据由 `database/18_病种字典补齐_v1.2r1.sql` 补齐，当前 4 条：hypertension / diabetes / hyperlipidemia / gout |
@@ -94,7 +94,7 @@ backend/
 **数据库已就绪**：`pgvector 0.8.7` + `knowledge_doc.embedding vector(1024)` + HNSW 索引 + 检索函数均已落地（14 脚本已跑，验收自检 7 项全绿）。
 `postgres:18` 官方镜像装扩展不必换镜像，容器内 `apt-get install -y postgresql-18-pgvector` 即可；**注意该包会连带把 PostgreSQL 18.6 升到 18.7，装完必须 `docker restart` 容器**，否则报 `plpgsql.so: undefined symbol: heap_datum_update_type`。
 
-**接口已接入**：`POST /api/agent/rag-query` 调用上述函数，并在返回前过 IMP-089 结果侧门槛。`method` 六态：
+**接口已接入**：`POST /api/agent/rag-query` 调用上述函数，并在返回前过 IMP-089 结果侧门槛。`method` 八态：
 
 | method | 含义 | items |
 |---|---|---|
@@ -102,6 +102,8 @@ backend/
 | `rrf_text_only` | 查询向量缺失/无 key，文本路有字面命中 | 非空 |
 | `keyword_fallback` | 混合检索无合格行，进程内关键词兜底有通过门槛的条目 | 非空 |
 | `reference_only` | 文档路为空，但命中 `core.nutrient_reference` 参考值/提示 | 非空（reference/notice） |
+| `food_only` | 文档路为空，仅命中 `core.ingredient` 食材成分 | 非空（food） |
+| `food_reference_only` | 文档路为空，同时命中食材成分与营养素参考值 | 非空（food/reference/notice） |
 | `no_hit` | 门槛后没有可靠结果 | **必为空** |
 | `func_missing` | `search_documents` 不可用（未部署/权限/维度不符），走关键词兜底 | 可空 |
 
@@ -112,6 +114,7 @@ backend/
 - 全被拒后回落关键词兜底；兜底也为空才返回 `no_hit` + `items=[]`。
 - `diag` 带 `gate`（阈值快照）与 `rejected`（被拒条数）。`RAG_GATE_ENABLED=0` 可回滚。
 - 实测（2026-12-02）：域内 28/28 命中，域外 8/8 返回空；原 24 条 `eval_recall` recall@5 仍 100%。运行 `python tests/eval_coverage.py` 复测。
+- 注：`food_only` / `food_reference_only` 走 IMP-088 的食材名匹配，不经过上面的文档门槛。食材路已加非饮食上下文（手机/电脑/价格/购买等）与「成分/数量线索」保护：没有线索时只认整串食材名（如只打「苹果」），「苹果手机值得买吗」「苹果多少钱」不会命中食材成分。
 
 **灌库已完成**：43 条文档已全部写入 `BAAI/bge-m3` 1024 维向量（`backlog=0`，`vector_dims=1024` 全 43），`method` 已为 `hybrid_rrf`。
 实测对比（同一接口 `POST /agent/rag-query`；「无 key」列是 IMP-089 之前的旧记录，仅作历史对照——当前无论有无 key 都会过相关性门槛，`no_hit` 不再带回噪声）：

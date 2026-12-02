@@ -587,23 +587,263 @@ def _search_nutrient_reference(query: str, db: Session) -> list[RagItem]:
     return items
 
 
+#: IMP-088 食材成分召回：泛化别名不参与匹配，避免「少盐/少油」被当成食材查询。
+_FOOD_GENERIC_ALIASES = {"盐", "油", "糖", "水", "醋", "酱", "米", "面", "食盐"}
+#: 命中片段后紧跟这些字时按「菜品」处理，不返回生食材成分（如「鸡蛋羹」）。
+_FOOD_DISH_SUFFIXES = set("羹炒汤粥饭面饼饺包")
+#: 烹饪/动作词：整句是「怎么做/怎么吃/放多少」时交给知识文档或方案/报告，不按生食材答。
+#: 注意不要收录单字「吃/喝」，否则「菠菜和豆腐能一起吃吗」这类搭配问题会被误跳过。
+_FOOD_COOKING_RE = re.compile(r"炒|蒸|煮|炖|煎|炸|烤|拌|焖|烧|卤|腌|放|加|做|怎么吃|怎么喝|用来做")
+#: 非饮食上下文（科技产品/价格/购买）：避免「苹果手机值得买吗」命中苹果成分。
+_FOOD_NON_FOOD_RE = re.compile(r"手机|电脑|平板|耳机|手表|相机|汽车|股票|基金|电影|游戏|软件|应用|公司|价格|多少钱|值得买|划算|便宜")
+#: 成分/数量线索：没有线索时只允许整串等于食材名（用户只打「菠菜」），避免泛词误命中。
+_FOOD_CUE_RE = re.compile(
+    r"含|多少|几|营养|成分|热量|卡路里|能量|蛋白|脂肪|碳水|纤维|"
+    r"钙|铁|锌|硒|碘|钾|钠|镁|维生素|胆固醇|嘌呤|克|g|mg|吃|喝|好|适合|推荐|可以"
+)
+_FOOD_QUALITY_ZH = {"official": "官方", "approx": "估算", "check": "待核查"}
+
+#: 宏量字段：前端按「宏量 / 矿物质与维生素」分组展示。
+_FOOD_MACRO_KEYS = {"energy_kcal", "protein_g", "fat_g", "carbohydrate_g", "fiber_g"}
+
+#: 食材成分展示字段：(取值键, 中文名, 单位)。顺序固定，null 不输出。
+_FOOD_FIELDS = (
+    ("energy_kcal", "能量", "kcal"),
+    ("protein_g", "蛋白质", "g"),
+    ("fat_g", "脂肪", "g"),
+    ("carbohydrate_g", "碳水", "g"),
+    ("fiber_g", "膳食纤维", "g"),
+    ("calcium_mg", "钙", "mg"),
+    ("iron_mg", "铁", "mg"),
+    ("zinc_mg", "锌", "mg"),
+    ("selenium_ug", "硒", "μg"),
+    ("vitamin_a_ug", "维生素 A", "μg RAE"),
+    ("vitamin_c_mg", "维生素 C", "mg"),
+    ("sodium_mg", "钠", "mg"),
+    ("potassium_mg", "钾", "mg"),
+    ("magnesium_mg", "镁", "mg"),
+    ("cholesterol_mg", "胆固醇", "mg"),
+)
+
+
+def _as_number(value) -> float | None:
+    """None/空串保持 None（null≠0）；数字字符串转 float。"""
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _match_foods(query: str, db: Session, limit: int = 2) -> list[dict]:
+    """从查询文本识别食材（确定性匹配），返回带营养字段的行。
+
+    只查 `core.ingredient` 活跃行；名称/别名子串匹配，≥2 字才做子串，1 字仅整串相等。
+    菜品后缀（鸡蛋羹）与烹饪/动作词（菠菜怎么炒）不返回食材成分。
+    """
+    q = (query or "").strip()
+    if not q or _FOOD_COOKING_RE.search(q) or _FOOD_NON_FOOD_RE.search(q):
+        return []
+    q_l = q.lower()
+    has_cue = bool(_FOOD_CUE_RE.search(q_l))
+    rows = db.execute(
+        text(
+            "SELECT i.food_id, i.name, i.aliases, i.category, i.state, "
+            "       i.edible_portion_pct, i.energy_kcal, i.protein_g, i.fat_g, "
+            "       i.carbohydrate_g, i.fiber_g, i.sodium_mg, i.potassium_mg, "
+            "       i.calcium_mg, i.magnesium_mg, i.cholesterol_mg, i.sfa_g, "
+            "       i.micro_nutrients, i.allergens, i.allergen_status, i.purine_level, "
+            "       i.data_quality, i.source_url, "
+            "       COALESCE(ds.source_name, '中国食物成分查询平台') AS source_name "
+            "FROM core.ingredient i "
+            "LEFT JOIN core.data_source ds ON ds.source_id = i.source_id "
+            "WHERE NOT i.is_deleted"
+        )
+    ).mappings().all()
+
+    hits: list[tuple[int, int, dict]] = []
+    seen: set[str] = set()
+    for row in rows:
+        r = dict(row)
+        food_id = str(r.get("food_id") or "")
+        if not food_id or food_id in seen:
+            continue
+        candidates: list[str] = [str(r.get("name") or "").strip()]
+        candidates.extend(str(a).strip() for a in (r.get("aliases") or []) if str(a).strip())
+        best: tuple[int, str] | None = None
+        for cand in candidates:
+            if not cand or cand in _FOOD_GENERIC_ALIASES:
+                continue
+            cand_l = cand.lower()
+            # 没有成分/数量线索时只认整串食材名（如用户只打「菠菜」），避免「苹果手机」类误命中。
+            if not has_cue and q_l != cand_l:
+                continue
+            if len(cand) < 2:
+                if q_l == cand_l:
+                    best = (0, cand)
+                continue
+            pos = q_l.find(cand_l)
+            if pos < 0:
+                continue
+            after = q_l[pos + len(cand_l): pos + len(cand_l) + 1]
+            if after and after in _FOOD_DISH_SUFFIXES:
+                continue
+            # 同一食材多个候选命中时取最长（最具体）的候选。
+            if best is None or len(cand) > len(best[1]):
+                best = (pos, cand)
+        if best is not None:
+            hits.append((best[0], -len(best[1]), r))
+            seen.add(food_id)
+
+    hits.sort(key=lambda h: (h[0], h[1], str(h[2].get("food_id") or "")))
+    return [r for _, _, r in hits[: max(1, limit)]]
+
+
+def _food_values(row: dict) -> dict:
+    """把关系列 + micro_nutrients 摊平成统一数值字典；null 保持 None。"""
+    micro = row.get("micro_nutrients") or {}
+    if not isinstance(micro, dict):
+        micro = {}
+    values = {
+        "energy_kcal": _as_number(row.get("energy_kcal")),
+        "protein_g": _as_number(row.get("protein_g")),
+        "fat_g": _as_number(row.get("fat_g")),
+        "carbohydrate_g": _as_number(row.get("carbohydrate_g")),
+        "fiber_g": _as_number(row.get("fiber_g")),
+        "sodium_mg": _as_number(row.get("sodium_mg")),
+        "potassium_mg": _as_number(row.get("potassium_mg")),
+        "calcium_mg": _as_number(row.get("calcium_mg")),
+        "magnesium_mg": _as_number(row.get("magnesium_mg")),
+        "cholesterol_mg": _as_number(row.get("cholesterol_mg")),
+    }
+    for key in ("iron_mg", "zinc_mg", "selenium_ug", "vitamin_a_ug", "vitamin_c_mg"):
+        values[key] = _as_number(micro.get(key))
+    return values
+
+
+def _search_food_composition(query: str, db: Session, limit: int = 2) -> list[RagItem]:
+    """IMP-088：食材每 100g 可食部成分召回路。
+
+    数值全部来自 `core.ingredient`，不在此处推算；`None` 不输出，避免 null 被当 0。
+    查询失败按无命中处理，不影响 rag-query 主流程。
+    """
+    try:
+        matched = _match_foods(query, db, limit=limit)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("食材成分查询失败，按无命中处理：%s", exc)
+        db.rollback()
+        return []
+
+    items: list[RagItem] = []
+    for r in matched:
+        name = str(r.get("name") or "").strip()
+        food_id = str(r.get("food_id") or "")
+        state = str(r.get("state") or "").strip()
+        basis_label = "生重" if state in ("", "生") else state
+        values = _food_values(r)
+        headline = f"{name}（每 100g 可食部，{basis_label}）"
+
+        # 结构化展示：前端按 group 分组渲染两列，避免把长句塞进气泡。
+        display = [
+            {
+                "key": key,
+                "label": label,
+                "value": values[key],
+                "unit": unit,
+                "group": "macro" if key in _FOOD_MACRO_KEYS else "micro",
+            }
+            for key, label, unit in _FOOD_FIELDS
+            if values.get(key) is not None
+        ]
+        missing_keys = [key for key, _, _ in _FOOD_FIELDS if values.get(key) is None]
+        missing_labels = [label for key, label, _ in _FOOD_FIELDS if values.get(key) is None]
+
+        # content 同时服务 LLM 材料与旧客户端兜底：按「宏量 / 矿物质与维生素」换行，
+        # 比一行分号串更易读；headline 仍是第一行，保证引用摘录是 content 子串。
+        macro_parts = [
+            f"{label} {_fmt_num(values[key])} {unit}"
+            for key, label, unit in _FOOD_FIELDS
+            if key in _FOOD_MACRO_KEYS and values.get(key) is not None
+        ]
+        micro_parts = [
+            f"{label} {_fmt_num(values[key])} {unit}"
+            for key, label, unit in _FOOD_FIELDS
+            if key not in _FOOD_MACRO_KEYS and values.get(key) is not None
+        ]
+        lines = [headline]
+        if macro_parts:
+            lines.append("宏量：" + " · ".join(macro_parts))
+        if micro_parts:
+            lines.append("矿物质与维生素：" + " · ".join(micro_parts))
+        if not macro_parts and not micro_parts:
+            lines.append("库内暂无可用数值。")
+        quality = str(r.get("data_quality") or "").strip()
+        quality_line = (
+            f"数据质量：{quality}（{_FOOD_QUALITY_ZH.get(quality, quality)}）"
+            if quality else "数据质量：未标注"
+        )
+        if missing_keys:
+            quality_line += "；部分营养素未测定"
+        lines.append(quality_line + "。")
+        content = "\n".join(lines)
+
+        food = {
+            "food_id": food_id,
+            "name": name,
+            "state": state or None,
+            "basis": "per_100g_edible",
+            "headline": headline,
+            "edible_portion_pct": _as_number(r.get("edible_portion_pct")),
+            "data_quality": quality or None,
+            "source_url": r.get("source_url"),
+            "display": display,
+            "missing": missing_keys,
+            "missing_labels": missing_labels,
+            **values,
+        }
+        items.append(
+            RagItem(
+                doc_id=f"food:{food_id}",
+                title=f"食材成分：{name}",
+                content=content,
+                source=str(r.get("source_name") or "中国食物成分查询平台"),
+                source_id=food_id or None,
+                source_url=r.get("source_url"),
+                category="食材成分",
+                score=None,
+                kind="food",
+                food=food,
+            )
+        )
+    return items
+
+
 @router.post("/rag-query")
 def rag_query(req: RagQueryRequest, db: Session = Depends(get_db)) -> ApiResponse[RagResult]:
     """RAG 知识库检索（RRF 混合检索，兼容关键词退化；每条带 doc_id 溯源）。
 
     B7：命中营养素时先去 `core.nutrient_reference` 取定量参考值（kind=reference）；
+    IMP-088：命中食材时先取 `core.ingredient` 每 100g 成分（kind=food）；
     再按原检索顺序补齐文档，总量仍受 `top_k` 约束。
     """
     items, method, diag = _search_hybrid(req.query, req.top_k, db)
+    foods = _search_food_composition(req.query, db, limit=min(2, req.top_k))
     refs = _search_nutrient_reference(req.query, db)
-    if refs:
-        # 文档路为空、但营养素参考值命中：method 标 reference_only，
-        # 避免 no_hit 与「items 非空」自相矛盾（IMP-089）。
+    diag = dict(diag or {})
+    diag["food_hits"] = len(foods)
+    diag["reference_hits"] = len(refs)
+    if foods or refs:
+        # 文档路为空、但结构化召回命中：method 如实标注，避免 no_hit 与「items 非空」矛盾。
         if not items:
-            diag = dict(diag or {})
             diag["doc_method"] = method
-            method = "reference_only"
-        items = (refs + items)[: req.top_k]
+            if foods and refs:
+                method = "food_reference_only"
+            elif foods:
+                method = "food_only"
+            else:
+                method = "reference_only"
+        items = (foods + refs + items)[: req.top_k]
     return api_success(RagResult(items=items, method=method, diag=diag))
 
 

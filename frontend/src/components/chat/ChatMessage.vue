@@ -159,6 +159,54 @@
           </div>
         </template>
 
+        <template v-else-if="popover.source.kind === 'food' && popover.source.food">
+          <div class="cite-food-card">
+            <div class="cite-food-card-head">
+              <div class="cite-food-basis">{{ foodBasisText }}</div>
+              <span
+                class="cite-food-quality"
+                :class="`cite-food-quality-${popover.source.food.data_quality || 'unknown'}`"
+                :title="`数据质量：${qualityLabel(popover.source.food.data_quality)}`"
+              >{{ qualityLabel(popover.source.food.data_quality) }}</span>
+            </div>
+
+            <div v-if="foodMacroRows.length" class="cite-food-group">
+              <div class="cite-food-group-title">宏量</div>
+              <div class="cite-food-table">
+                <div v-for="row in foodMacroRows" :key="row.key" class="cite-food-row">
+                  <div v-for="item in row.items" :key="item.key || item.label" class="cite-food-cell">
+                    <span class="cite-food-label">{{ item.label }}</span>
+                    <span class="cite-food-value">{{ fmtRefValue(item.value) }}<small>{{ item.unit }}</small></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="foodMicroRows.length" class="cite-food-group">
+              <div class="cite-food-group-title">矿物质与维生素</div>
+              <div class="cite-food-table">
+                <div v-for="row in foodMicroRows" :key="row.key" class="cite-food-row">
+                  <div v-for="item in row.items" :key="item.key || item.label" class="cite-food-cell">
+                    <span class="cite-food-label">{{ item.label }}</span>
+                    <span class="cite-food-value">{{ fmtRefValue(item.value) }}<small>{{ item.unit }}</small></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="foodMissing.length" class="cite-food-missing">未测定：{{ foodMissing.join('、') }}</div>
+          </div>
+          <!-- 旧消息/旧 Agent 没有 display 字段时，用已有 quote 兜底，避免只剩标题一行 -->
+          <blockquote
+            v-if="!foodDisplay.length && popover.quote"
+            class="cite-quote cite-food-fallback"
+          >“{{ popover.quote.quote }}”</blockquote>
+          <div
+            v-else-if="!foodDisplay.length && popover.source.snippet"
+            class="cite-popover-snippet"
+          >{{ popover.source.snippet }}</div>
+        </template>
+
         <template v-else-if="popover.quote">
           <blockquote class="cite-quote">“{{ popover.quote.quote }}”</blockquote>
           <div class="cite-quote-meta">
@@ -201,6 +249,33 @@ const rootRef = ref(null)
 const expanded = ref(false)
 const flashId = ref('')
 const popover = reactive({ open: false, n: null, occurrence: 1, quote: null, source: null, style: {} })
+
+/** IMP-088：食材成分气泡按「宏量 / 矿物质与维生素」两组渲染，数值来自后端 display。 */
+const foodDisplay = computed(() => popover.source?.food?.display || [])
+const foodMacroItems = computed(() => foodDisplay.value.filter((d) => d.group !== 'micro'))
+const foodMicroItems = computed(() => foodDisplay.value.filter((d) => d.group === 'micro'))
+const foodMissing = computed(() => popover.source?.food?.missing_labels || [])
+
+/** 两列成行：每组最多 2 对「名称—数值」，最后一行不足补空。 */
+function pairRows(items) {
+  const rows = []
+  for (let i = 0; i < items.length; i += 2) {
+    rows.push({ key: items[i]?.key || i, items: items.slice(i, i + 2) })
+  }
+  return rows
+}
+const foodMacroRows = computed(() => pairRows(foodMacroItems.value))
+const foodMicroRows = computed(() => pairRows(foodMicroItems.value))
+
+/** 卡头统一写口径；非「生」的食材如实标状态（如液态即饮）。 */
+const foodBasisText = computed(() => {
+  const state = popover.source?.food?.state
+  return `每 100g 可食部 · ${state && state !== '生' ? state : '生重'}`
+})
+
+function qualityLabel(q) {
+  return { official: '官方来源', approx: '估算值', check: '待核查' }[q] || q || '未标注'
+}
 
 let activeChip = null
 let showTimer = 0
@@ -817,6 +892,119 @@ const showSuggestions = computed(
   color: var(--brand-hover, #3d6a4b);
   font-size: 12.5px;
   font-weight: 600;
+}
+
+/* IMP-088：食材成分气泡 —— 浅色成分卡 + 两列表格（每行两对「名称—数值」） */
+.cite-food-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid rgba(74, 124, 89, 0.12);
+  border-radius: 10px;
+  background: var(--brand-light, #f4f8f5);
+}
+
+.cite-food-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cite-food-basis {
+  color: var(--text-sub, #8a938d);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.cite-food-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cite-food-group-title {
+  color: var(--brand-hover, #3d6a4b);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.cite-food-table {
+  display: flex;
+  flex-direction: column;
+}
+
+.cite-food-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 14px;
+  padding: 3px 0;
+  border-bottom: 1px solid rgba(74, 124, 89, 0.09);
+}
+
+.cite-food-row:last-child {
+  border-bottom: none;
+}
+
+.cite-food-cell {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cite-food-label {
+  overflow: hidden;
+  color: #5f6663;
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cite-food-value {
+  flex: none;
+  color: var(--text-main, #1a1a1a);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cite-food-value small {
+  margin-left: 2px;
+  color: var(--text-sub, #9a9a9a);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.cite-food-missing {
+  color: var(--text-sub, #9a9a9a);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.cite-food-quality {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #f2f2f2;
+  color: #6b6b6b;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.cite-food-quality-official { background: #e9f2ec; color: #35634a; }
+.cite-food-quality-approx { background: #fdf3e3; color: #a06a1f; }
+.cite-food-quality-check { background: #f2f2f2; color: #6b6b6b; }
+
+/* 旧消息没有结构化 display 时，按后端 content 的换行展示 */
+.cite-food-fallback {
+  max-height: 12em;
+  white-space: pre-line;
 }
 
 .cite-popover-snippet {

@@ -33,12 +33,13 @@
 > 生成来源：文本类回答（`rag_qa` / `reverse_nutrition` / `explain` / `report`）由 LLM 根据本轮问题、回答依据、结构化产物与档案/方案状态动态生成 2~3 条（IMP-084）；LLM 不可用、超时、返回不足 2 条时回退确定性规则表。配餐/换菜/确认等卡片动作仍用确定性 chip。生成与正文流式并行，不增加首字延迟。
 >
 > `done` 还可带 `sources: object[]`（结构化引用，可选）与 `sections: object[]`（结构化分节，可选）。`sources` 条目在 `{id,title,source,source_id,url,snippet}` 基础上新增：
-> - `kind`：`doc | nutrient | reference | notice | symptom`；
+> - `kind`：`doc | nutrient | reference | notice | symptom | food`；
 > - `fallback_quote`：`{quote,locator,match}`，正文流开始前按用户问题选出的兜底摘录；
-> - `quotes[]`：`{occurrence,quote,locator,match}`，`occurrence` 是该来源在正文中第几次被引用（1-based），`match` 取 `claim`（与这句话最相关）/ `query`（与问题最相关）/ `snippet`（未定位到，展示资料开头）/ `reference`（结构化参考值）/ `notice`（库内暂无参考值）；
-> - `reference`（仅 `kind=reference`）：`{headline,reference_type,value,ul,unit,age_group,sex,...}`，前端直接展示 RNI/AI 与 UL，不自行换算。
+> - `quotes[]`：`{occurrence,quote,locator,match}`，`occurrence` 是该来源在正文中第几次被引用（1-based），`match` 取 `claim`（与这句话最相关）/ `query`（与问题最相关）/ `snippet`（未定位到，展示资料开头）/ `reference`（结构化参考值）/ `notice`（库内暂无参考值）/ `food`（食材每 100g 可食部成分）；
+> - `reference`（仅 `kind=reference`）：`{headline,reference_type,value,ul,unit,age_group,sex,...}`，前端直接展示 RNI/AI 与 UL，不自行换算；
+> - `food`（仅 `kind=food`）：`{food_id,name,state,basis,headline,edible_portion_pct,data_quality,source_url,display[],missing[],missing_labels[],energy_kcal,protein_g,...,vitamin_c_mg}`，口径为每 100g 可食部（生重或 `state` 标注状态）。`display[]` 是 `{key,label,value,unit,group}` 的展示列表（`group` 取 `macro|micro`），前端按「宏量 / 矿物质与维生素」两列渲染；`missing[]` / `missing_labels[]` 是未测定字段与中文名；`null` 表示未测定，前端显示“—”而不是 0；`data_quality` 取 `official|approx|check`。
 >
-> `quote` 必须是原文精确子串；`reference` / `notice` 明确标注，不冒充原文摘录。同一句（`。！？!?` / 换行分隔）内同一来源的重复 `[n]` 前端只渲染第一次，避免「同一句两个分句各标一次」的视觉重复；`occurrence` 仍按原文出现次数计数，保证后续句子的 quotes 不串位。前端把正文 `[n]` 渲染成上标数字，hover/focus/触屏点击弹出气泡（原文摘录 + locator + match 标签 + 机构/文号 + 原文链接）；文末「参考来源 · N」默认折叠，只列正文实际引用的条目并按首次引用顺序重排编号（IMP-063）。`source_id` 是无 URL 来源的文号（如 `DG-2022` / `DRIs 2023`），前端用它替代死链展示。前端只渲染 `n ≤ sources.length` 的引用；超出范围的编号（如模型误用文档 ID 的 `[15]`）直接丢弃，不暴露给用户。旧消息没有 `quotes/fallback_quote` 时回退到 `snippet`，不报错。
+> `quote` 必须是原文精确子串；`reference` / `notice` / `food` 明确标注，不冒充原文摘录（`food` 的 quote 是后端生成的确定性成分摘要，仍是内部 content 的子串）。同一句（`。！？!?` / 换行分隔）内同一来源的重复 `[n]` 前端只渲染第一次，避免「同一句两个分句各标一次」的视觉重复；`occurrence` 仍按原文出现次数计数，保证后续句子的 quotes 不串位。前端把正文 `[n]` 渲染成上标数字，hover/focus/触屏点击弹出气泡（原文摘录 + locator + match 标签 + 机构/文号 + 原文链接）；文末「参考来源 · N」默认折叠，只列正文实际引用的条目并按首次引用顺序重排编号（IMP-063）。`source_id` 是无 URL 来源的文号（如 `DG-2022` / `DRIs 2023`），前端用它替代死链展示。前端只渲染 `n ≤ sources.length` 的引用；超出范围的编号（如模型误用文档 ID 的 `[15]`）直接丢弃，不暴露给用户。旧消息没有 `quotes/fallback_quote` 时回退到 `snippet`，不报错。
 >
 > `message` 事件也可只带 `sources: object[]`：正文流开始前先发一帧（`quotes=[]`、`fallback_quote` 可用），前端流式期间即可建立引用映射；正文流结束后再发一帧（按每处 `[n]` 的 `quotes` 填充），`done.sources` 与最后一帧一致并落库。
 

@@ -109,7 +109,7 @@ export function normalizeNutritionTips(list) {
     .filter(Boolean)
 }
 
-const QUOTE_MATCHES = new Set(['claim', 'query', 'snippet', 'reference', 'notice'])
+const QUOTE_MATCHES = new Set(['claim', 'query', 'snippet', 'reference', 'notice', 'food'])
 
 /** 引用摘录归一化：未知 match 降级为 snippet，不把未识别状态说成“精确匹配” */
 function normalizeQuote(q) {
@@ -142,6 +142,39 @@ function normalizeReference(ref) {
   }
 }
 
+/** IMP-088：食材成分归一化；display 已由后端按「宏量 / 矿物质与维生素」分好组 */
+function normalizeFood(food) {
+  if (food == null || typeof food !== 'object') return null
+  const headline = str(pick(food, 'headline'), '')
+  const display = arr(pick(food, 'display'))
+    .map((d) => {
+      const label = str(pick(d, 'label'), '')
+      const value = numOrNull(pick(d, 'value'))
+      if (!label || value == null) return null
+      return {
+        key: str(pick(d, 'key'), ''),
+        label,
+        value,
+        unit: str(pick(d, 'unit'), ''),
+        group: str(pick(d, 'group'), 'micro')
+      }
+    })
+    .filter(Boolean)
+  if (!headline && !display.length) return null
+  return {
+    food_id: str(pick(food, 'food_id'), ''),
+    name: str(pick(food, 'name'), ''),
+    state: str(pick(food, 'state'), ''),
+    basis: str(pick(food, 'basis'), ''),
+    headline,
+    edible_portion_pct: numOrNull(pick(food, 'edible_portion_pct')),
+    data_quality: str(pick(food, 'data_quality'), ''),
+    source_url: str(pick(food, 'source_url'), ''),
+    display,
+    missing_labels: arr(pick(food, 'missing_labels')).map((x) => str(x)).filter(Boolean)
+  }
+}
+
 /** F5（IMP-063）：结构化引用归一化，供正文上标 / 悬浮气泡 / 来源卡使用 */
 export function normalizeSources(list) {
   return arr(list)
@@ -171,7 +204,8 @@ export function normalizeSources(list) {
         kind: str(pick(s, 'kind'), ''),
         quotes,
         fallback_quote: normalizeQuote(pick(s, 'fallback_quote')),
-        reference: normalizeReference(pick(s, 'reference'))
+        reference: normalizeReference(pick(s, 'reference')),
+        food: normalizeFood(pick(s, 'food'))
       }
     })
     .filter(Boolean)

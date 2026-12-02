@@ -66,6 +66,7 @@ _INTENT_SYSTEM = (
     '「一周/七天/7天」归 plan_week，「今天/明天一日三餐」归 plan_day，「推荐一餐」归 plan_meal，'
     '其余非标准范围（N 天、自定义日期、指定餐次子集）归 plan_custom；'
     '询问营养知识、食物功效、该怎么吃、忌口建议这类问题一律归 rag_qa；'
+    '具体食材每 100g 含多少某营养素（如「菠菜含多少铁」「100 克鸡胸肉有多少蛋白质」）也归 rag_qa；'
     '回顾/复盘一段时间或「吃得怎么样」这类话术归 report。\n'
     'JSON 字段：{"intent":"...", "meal_type":"早餐|午餐|晚餐|null", '
     '"scope":"week|month|plan|null", '
@@ -97,7 +98,7 @@ SYSTEM_INSTRUCTION = (
     "6) 未核查≠安全：allergen_status=未核查 的食材/菜式不得宣称「安全」。\n"
     "7) needs_clarification=true 时必须追问用户，不得自行取值。\n"
     "8) 不做医学诊断。\n"
-    "9) 双口径（FR-19/20）：食材营养按「生重」、菜式按「成品」展示，回复中两种口径必须分别标明，不得混用。\n"
+    "9) 双口径（FR-19/20）：食材营养按「生重」、菜式按「成品」展示，回复中两种口径必须分别标明，不得混用；食材成分查询一律按每 100g 可食部（生重或库内标注状态），不等于一份/一盘。\n"
     "10) 油盐表述（FR-21）：用「低 / 中 / 高 + 大致克数区间」描述油盐，不给出伪精确的克数。\n"
     "11) 措辞（FR-29）：症状 / 用药相关结论用「可能缺乏 / 建议关注」，不给定论；反向营养仅作参考线索。\n"
 )
@@ -611,6 +612,15 @@ def _rag_material(
         "nutrient_id", "name_zh", "unit", "age_group", "sex",
         "reference_type", "value", "ul", "headline",
     )
+    # IMP-088：食材成分 payload 白名单；前端弹层/测试可直接消费，不必解析 content。
+    food_keys = (
+        "food_id", "name", "state", "basis", "headline", "edible_portion_pct",
+        "data_quality", "source_url", "display", "missing", "missing_labels",
+        "energy_kcal", "protein_g", "fat_g", "carbohydrate_g", "fiber_g",
+        "sodium_mg", "potassium_mg", "calcium_mg", "magnesium_mg",
+        "cholesterol_mg", "iron_mg", "zinc_mg", "selenium_ug",
+        "vitamin_a_ug", "vitamin_c_mg",
+    )
 
     for index, item in enumerate((items or [])[:limit], 1):
         title = str(item.get("title") or item.get("source") or f"资料 {index}").strip()
@@ -625,11 +635,16 @@ def _rag_material(
         if isinstance(raw_ref, dict):
             ref_public = {key: raw_ref.get(key) for key in ref_keys if key in raw_ref}
 
+        raw_food = item.get("food")
+        food_public = None
+        if isinstance(raw_food, dict):
+            food_public = {key: raw_food.get(key) for key in food_keys if key in raw_food}
+
         probe = {
             "id": index, "title": title, "source": source,
             "kind": kind, "reference": ref_public,
         }
-        if kind in ("reference", "notice"):
+        if kind in ("reference", "notice", "food"):
             segments: list[dict] = []
             query_best = None
         else:
@@ -645,22 +660,39 @@ def _rag_material(
             fallback_quote = {
                 "quote": content[:citations.MAX_QUOTE], "locator": "提示", "match": "notice",
             }
+        elif kind == "food":
+            # 弹层展示完整成分摘要（headline 是 content 的前缀），而不是只有标题一行。
+            fallback_quote = {
+                "quote": content[:citations.MAX_QUOTE],
+                "locator": "每 100g 可食部",
+                "match": "food",
+            }
         else:
             fallback_quote = query_best
 
+        # 食材成分的来源列表只放「名称 · 每 100g 可食部 · 质量」，长数值留给气泡/结构化表。
+        snippet = content[:120]
+        if food_public:
+            quality = str(food_public.get("data_quality") or "")
+            quality_zh = {"official": "官方", "approx": "估算", "check": "待核查"}.get(quality, quality)
+            snippet = f"{food_public.get('name') or title} · 每 100g 可食部"
+            if quality_zh:
+                snippet += f" · {quality_zh}"
         source_obj = {
             "id": index,
             "title": title,
             "source": source,
             "source_id": source_id or None,
             "url": source_url or None,
-            "snippet": content[:120],
+            "snippet": snippet,
             "kind": kind,
             "fallback_quote": fallback_quote,
             "quotes": [],
         }
         if ref_public:
             source_obj["reference"] = ref_public
+        if food_public:
+            source_obj["food"] = food_public
         sources.append(source_obj)
         docs[str(index)] = {
             "content": content,
@@ -689,9 +721,9 @@ def _rag_material(
 
 
 def _rag_has_reference(items: list[dict]) -> bool:
-    """reference/notice 是确定性数值或「库内暂无参考值」提示，仍算有效依据。"""
+    """reference/notice/food 是确定性数值或「库内暂无参考值」提示，仍算有效依据。"""
     return any(
-        str((it or {}).get("kind") or "") in ("reference", "notice")
+        str((it or {}).get("kind") or "") in ("reference", "notice", "food")
         for it in (items or [])
     )
 
@@ -700,7 +732,7 @@ def _rag_items(result: dict | None) -> list[dict]:
     """只采信后端明确可用的检索结果（IMP-089）。
 
     后端门槛开启后 `no_hit` 的 items 应为空；这里再做一层防御：
-    `no_hit` 即使带了文档类 items 也不采信，只有 reference/notice 例外。
+    `no_hit` 即使带了文档类 items 也不采信，只有 reference/notice/food 例外。
     """
     r = result or {}
     items = list(r.get("items") or [])
@@ -951,7 +983,7 @@ _TOOLS = [
         "type": "function",
         "function": {
             "name": "search_nutrition_knowledge",
-            "description": "检索《中国居民膳食指南》《中国食物成分表》等权威营养知识库，解答食材营养价值、饮食宜忌、慢性病饮食建议与搭配原理。",
+            "description": "检索营养知识库（膳食指南/食养指南等），并查询食材库中每 100g 可食部的成分（能量、宏量、微量）；食材成分是原料口径，不是成品菜或一份的营养值。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1188,7 +1220,12 @@ def _goal_knowledge(profile: dict) -> str:
     }.get(goal, "均衡膳食 营养")
     try:
         r = bc.rag_query(query, 3)
-        material, _, _ = _rag_material(_rag_items(r), limit=3, query=query)
+        # IMP-088：报告叙事只吃知识文档，不把食材每 100g 成分混进报告素材。
+        items = [
+            it for it in _rag_items(r)
+            if str((it or {}).get("kind") or "doc") != "food"
+        ]
+        material, _, _ = _rag_material(items, limit=3, query=query)
         return material or ""
     except Exception:
         return ""
@@ -1202,13 +1239,13 @@ def _agent_system(profile: dict) -> str:
         + f"今天是 {date.today().isoformat()}。\n"
         + "可用工具：generate_plan（生成配餐方案）、ask_clarification（需求含糊时追问）、"
           "swap_candidate（换一换 = 在生成时已产出的候选里换下一套，瞬时）、regenerate_slot（重生成单餐，可保留指定菜或落地排除/清淡等偏好）、"
-          "replace_dish（替换单菜）、get_shopping_list（查食材清单）、search_nutrition_knowledge（检索权威营养知识库与食物成分）。\n"
+          "replace_dish（替换单菜）、get_shopping_list（查食材清单）、search_nutrition_knowledge（检索权威营养知识库与库内食材每 100g 成分）。\n"
         + "局部修改必须使用对应工具，按用户明确指定的方案序号、日期和餐次定位，禁止擅自生成整份方案或确认；工具失败后停止，不得重试写操作或宣称成功。\n"
         + "规则：① 用户一次说多件事（如「排三天午餐顺便列清单」「排三餐顺便查查痛风能不能吃菠菜」）就按顺序调用多个工具，最后统一回复；"
           "② 用户说「不想吃重复的」「换一换」等泛化请求且未指明具体餐次时，先对照已有方案找出跨餐重复菜，必须先调用 ask_clarification 追问用户想调整哪一餐（例如「午餐和晚餐都有「山药米饭」，你想换掉午餐的还是晚餐的？如果主食单换受限，也可以直接整餐重新生成」），禁止不问用户就擅自挑选餐次修改，也禁止诱导用户说「都换/一起换」（单轮仅支持修改一处）；"
           "③ 区分「局部替换」与「整餐重生成」：只有当用户明确指明要替换当前餐卡中【已有的某道具体菜】（如「把燕麦碗换成…」「不要西兰花蒸蛋」）时才调用 replace_dish；只要「换成/改成」前面是餐次名（如「早餐换成…」「晚餐改成…」），或用户表达「某餐我想吃 X」「X 加/和/配 Y」想指定整顿组合，或当前餐卡只有 1 道菜却想改成多道菜时，一律调用 regenerate_slot 整餐重生成，禁止调用 replace_dish；"
           "④ 需要行动先调用工具，别凭空捏造方案内容；⑤ 数值只引用工具返回，绝不自行计算；"
-          "⑥ 若用户询问你的能力范围或能否检索营养资料，必须如实说明你具备个性化配餐、方案微调、权威营养知识库检索（《中国居民膳食指南》《中国食物成分表》等）及膳食报告分析能力，严禁声称「没有文献/知识检索功能」；"
+          "⑥ 若用户询问你的能力范围或能否检索营养资料，必须如实说明你具备个性化配餐、方案微调、权威营养知识库检索（《中国居民膳食指南》等）与库内食材每 100g 成分查询及膳食报告分析能力，严禁声称「没有文献/知识检索功能」；"
           "⑦ 最终回复面向用户、结论先行、简洁自然，不要出现「工具」「调用」等内部字眼；"
           "⑧ 工具返回知识库未覆盖时，如实说明没有检索到专门资料，不得标注来源/引用编号或给出具体数值，"
           "只能给一般性建议，并建议用户换一个更具体的食材、营养素或人群条件再问。"
@@ -1644,7 +1681,11 @@ def _tool_exec(name: str, args: dict, ctx: dict, on_status=None) -> dict:
             )}
         if not content:
             return {"summary": "知识库暂未检索到足够依据，请如实告知用户无法查证，严禁编造来源或数值。"}
-        return {"summary": f"已检索到以下权威营养资料（回答时请引用出处，不得编造）：\n{content}"}
+        return {"summary": (
+            "已检索到以下营养资料与食材成分（回答时请引用出处，不得编造；"
+            "食材成分口径为每 100g 可食部，data_quality 非 official 需说明，null 不得当作 0，"
+            "不得自行按克数换算）：\n" + content
+        )}
 
     return {"summary": f"未知工具：{name}"}
 
@@ -1913,7 +1954,7 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
                 "我是你的私人膳食营养助手「膳宝」，目前可以帮你做这些事：\n"
                 "- **个性化建档与配餐**：根据你的身体指标、健康目标（减脂/增肌/控糖/维持等）及过敏忌口，生成单餐、一日三餐、一周或指定日期的食谱方案；\n"
                 "- **方案微调与搭配解析**：支持整餐重生成、单菜替换、备选套餐切换，并为你解释每顿饭的营养结构与搭配依据；\n"
-                "- **营养知识检索问答**：基于《中国居民膳食指南》《中国食物成分表》等权威资料，解答食材营养、饮食宜忌与日常搭配问题；\n"
+                "- **营养知识检索问答**：基于《中国居民膳食指南》等权威资料与库内食材成分数据，解答食材每 100g 成分、饮食宜忌与日常搭配问题；\n"
                 "- **症状营养线索与膳食复盘**：针对常见不适提供饮食侧的营养参考线索，并在确认方案后生成周/月膳食分析报告与采购食材清单。\n\n"
                 "需要注意：我提供的营养分析与线索仅作日常饮食参考，不能替代医院检查或医学诊断。"
             ),
@@ -2402,6 +2443,11 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
               "同一句内同一来源只标一次：如果一个句子的多个分句都来自同一来源，只在最需要的一处分句标注，不要重复同一编号。"
               "不要自己写「来源 / 参考文献」小节（来源由系统统一附加）。"
               "资料里出现的参考值数值（如「成人每天 800mg」）可以直接引用，但不得自行推算。"
+              "资料中「食材成分：…」是每 100g 可食部（生重或库内标注状态）的原料含量，不是一份菜/成品营养；"
+              "用户问成品菜时不要拿单一食材成分代替菜品营养。"
+              "营养参考值（每天 RNI/AI）与食材每 100g 含量是两种口径，必须分清，不能相加或互相替代。"
+              "食材成分 data_quality 为 approx/check 时要如实说明是估算/待核查；null/库内未提供不得说成 0。"
+              "本期只给每 100g 数据，不替用户按克数/份量换算；用户问吃了多少克时，说明需按实际重量自行换算。"
               "结尾针对用户情况追问一句。注意双口径（生重/成品）与油盐话术。" + _FMT + _QA_TONE,
             (f"{constraints}\n\n" if constraints else "")
             + f"问题：{message}\n\n编号检索资料：\n{content}",

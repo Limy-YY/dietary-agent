@@ -463,6 +463,17 @@ def refine_sources(
                     "locator": "库内暂无参考值", "match": "notice",
                 })
                 continue
+            if kind == "food":
+                # IMP-088：食材成分是结构化摘要，不做 claim 切段；quote 取内部 content 开头，
+                # 保证是精确子串且能展示数值（headline 只是其中第一行）。
+                food = src.get("food") or {}
+                doc_content = doc.get("content") or ""
+                quote = doc_content[:MAX_QUOTE] or str(food.get("headline") or "")
+                quotes.append({
+                    "occurrence": k, "quote": _cap_quote(quote),
+                    "locator": "每 100g 可食部", "match": "food",
+                })
+                continue
 
             claims = claim_candidates(full_text, occ)
             segments = doc.get("segments") or []
