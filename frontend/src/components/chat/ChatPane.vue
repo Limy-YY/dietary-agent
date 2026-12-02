@@ -81,7 +81,7 @@ watch(
   () => {
     const last = chat.messages[chat.messages.length - 1]
     if (!last) return ''
-    return `${last.text.length}:${last.blocks.length}:${last.status}`
+    return `${last.text.length}:${last.blocks.length}:${(last.sections || []).length}:${last.status}`
   },
   () => scrollToBottom(false)
 )

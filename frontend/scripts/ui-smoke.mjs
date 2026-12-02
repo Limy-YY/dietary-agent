@@ -206,10 +206,27 @@ try {
   ok('面板 · 历史方案列表', `${historyCount} 份`)
   await shot('08-panel-history.png')
 
-  /* 5. 周视图 / 单餐 / 就医提示 */
   await page.locator('.panel-close').first().click()
   await page.waitForTimeout(300)
 
+  /* 4.1 为什么这样搭：done.sections 必须落到页面（IMP-021 / BUG-074），不能只剩引导语 */
+  await say('为什么这样搭')
+  await page.waitForSelector('.explain-section', { timeout: 60000 })
+  const explainSections = await page.locator('.explain-section').count()
+  const explainPoints = await page.locator('.explain-section .es-points li').count()
+  if (!explainSections || !explainPoints) {
+    throw new Error(`分节未渲染：sections=${explainSections} points=${explainPoints}`)
+  }
+  await page.locator('.explain-section .es-toggle').first().click()
+  if (await page.locator('.explain-section .es-points').first().isVisible()) {
+    throw new Error('点击分节标题后未收起')
+  }
+  await page.locator('.explain-section .es-toggle').first().click()
+  await page.waitForTimeout(300)
+  ok('为什么这样搭 → 结构化分节渲染（可折叠）', `${explainSections} 节 / ${explainPoints} 条要点`)
+  await shot('09-explain-sections.png')
+
+  /* 5. 周视图 / 单餐 / 就医提示 */
   await say('排一周食谱')
   await page.waitForSelector('.week-list .week-day', { timeout: 25000 })
   const weekDays = await page.locator('.week-list .week-day').count()

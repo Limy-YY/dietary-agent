@@ -77,6 +77,7 @@
 | BUG-063 | 游客登录按钮 loading 提前复位 + ChatView 首次懒加载，出现抖动/延迟进入 | 前端登录时序/路由 | 已修（2026-12-02） |
 | BUG-064 | 游客无档案时「个人档案」骨架屏常驻（未建档被当成加载中） | 前端 profile store / 档案弹窗 | 已修（2026-12-02） |
 | BUG-065 | 刷新页面后当前会话聊天记录消失，点左侧会话才恢复（会话列表并发拉取覆盖已加载会话） | 前端 chat store | 已修（2026-12-02） |
+| BUG-074 | 「为什么这样搭」done.sections 有值但前端不渲染，正文只剩引导语 | 前端对话渲染 / IMP-021 收口 | 已修（2026-12-02） |
 
 ---
 
@@ -623,6 +624,7 @@
 - **状态**：已修（2026-12-02 验收复核）。
 - **修复**：① `_agent_events` 的 `done` 分支透传 `sources` / `sections`；② `_stream` 捕获后随后端最终 `done` 下发（`done.sources` / `done.sections`）；③ `_save_message` 将 `sources` / `sections` 一并写入 `app.message.structured_output`，历史回看可还原。实测「铁每天吃多少合适」：`done.sources` 返回 5 条，字段 `id/title/source/source_id/url/snippet` 齐全；`done.sections` 有值。
 - **关联**：Agent A10 / F5（引用交互化）、A12（结构化分节）、BUG-053 / BUG-054（来源去重后依赖结构化 sources 展示）。
+- **口径补充（2026-12-02）**：本条验收只覆盖「透传 → 落库 → 历史回看」的 HTTP 层；`sections` 在页面上未渲染的缺陷另记 BUG-074。跨层字段验收需同时检查页面渲染结果。
 
 ## BUG-058 · 61 号做法步骤迁移不兼容基线漂移：-LS 集合不同 + method_text 未归一，直接执行断言失败回滚
 
@@ -838,3 +840,18 @@
 - **状态**：已修（2026-12-02）。
 - **修复**：调用处加 `customClass: 'app-confirm-box'`；`base.css` 全局覆盖（MessageBox teleport 到 body，scoped 样式无效）：内边距 24/28px、圆角 16px、阴影对齐 `el-dialog`，标题 17px/600，标题下间距 14px，关闭按钮 28×28 内移，按钮区上间距 22px、按钮间距 10px、按钮 36px 高 / 最小宽 84px。
 - **验证**：`npm run build` 通过；浏览器刷新后目测验收。
+
+## BUG-074 · 「为什么这样搭」done.sections 有值但前端不渲染，正文只剩引导语
+
+- **现象**：已建档账号先发「今天吃什么三餐」排出一套方案，同一会话再发「为什么这样搭配」，助手正文只有一句「搭配依据已经整理好了，分节如下。」，后面什么都没有；SSE `done.sections` 有 1 条（真实 LLM 下为多节），`app.message.structured_output.sections` 也已落库，但页面一处未渲染。
+- **层面**：前端对话渲染（`frontend/src/stores/chat.js` + `ChatMessage.vue`）+ 契约验收口径。
+- **根因**：不是 BUG-057 回退——`chat.py` 的透传、落库、历史回看三项均正常。缺陷在 IMP-021 的第三环「前端分节 renderer」从未启动：`grep -rn "sections" frontend/src` 为 0，`ChatMessage` 只渲染 `text` / `sources` / `blocks`。三处口径叠加导致「功能不通而无人报错」：① `改进项.md` 的 IMP-021 仍标「未开始」且现状描述停留在自由 Markdown 方案；② BUG-057 验收标准只写「`done.sections` 有值」，是 HTTP 层证据、不含渲染层；③ `agent-output-contract.md` 把 `sections` 标为「可选」，未写「一旦非空必须渲染」。
+- **状态**：已修（2026-12-02）。
+- **修复**：
+  1. [schema.js](github仓库/frontend/src/utils/schema.js) 新增 `normalizeSections`：`{title, points[]}` 归一化，兼容 points 元素为 `{text|content|label}`，空节丢弃；
+  2. [chat.js](github仓库/frontend/src/stores/chat.js) `done` 消费 `payload.sections`；`toMessage` 从 `structured_output.sections` 还原，历史会话可回看；
+  3. 新增 [ExplainSections.vue](github仓库/frontend/src/components/chat/ExplainSections.vue)：按 `title` / `points[]` 渲染，逐节折叠、`#` 锚点；[ChatMessage.vue](github仓库/frontend/src/components/chat/ChatMessage.vue) 在正文下渲染，与 `RendererHost` 餐卡并存；[ChatPane.vue](github仓库/frontend/src/components/chat/ChatPane.vue) 滚动观察加入 `sections.length`，流末到达即跟随滚动；
+  4. 契约改为「可选事件字段，但一旦非空必须渲染」；IMP-021 台账同步更新。
+- **验证（2026-12-02 真实浏览器）**：游客建档 →「今天吃什么三餐」→「为什么这样搭配」，页面渲染 3 节 / 9 条要点；折叠/展开正常，锚点 hash `#sec-msg_...-0`；`structured_output.sections` 落库 3 节；刷新后从历史还原 3 节；`npm run build` 通过。
+- **口径补充**：A10/A12 这类跨层字段，验收必须落到「页面上看得见」，不能停在「`done` 里有值」；`sources` 当初也补过渲染层，本次 `sections` 是同型反例。
+- **关联**：BUG-057（透传/落库已修，渲染层由本条承接）、IMP-021。

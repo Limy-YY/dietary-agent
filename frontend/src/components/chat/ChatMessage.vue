@@ -32,6 +32,13 @@
         </div>
         <div v-else-if="message.status === 'streaming' && !message.thinking" class="typing"><i></i><i></i><i></i></div>
 
+        <!-- A12（IMP-021）：done.sections 结构化分节，按 title/points 渲染，可折叠、可锚点 -->
+        <ExplainSections
+          v-if="message.sections && message.sections.length"
+          :sections="message.sections"
+          :message-id="message.id"
+        />
+
         <!-- F5（IMP-063）：文末参考来源，默认折叠成一行；点正文上标时自动展开并定位 -->
         <div v-if="visibleSources.length" class="cite-sources">
           <button
@@ -236,6 +243,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import RendererHost from '@/components/renderer/RendererHost.vue'
 import ClarifyBlock from './ClarifyBlock.vue'
+import ExplainSections from './ExplainSections.vue'
 import { renderMarkdown } from '@/utils/markdown.js'
 
 const props = defineProps({

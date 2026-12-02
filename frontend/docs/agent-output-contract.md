@@ -32,7 +32,7 @@
 >
 > 生成来源：文本类回答（`rag_qa` / `reverse_nutrition` / `explain` / `report`）由 LLM 根据本轮问题、回答依据、结构化产物与档案/方案状态动态生成 2~3 条（IMP-084）；LLM 不可用、超时、返回不足 2 条时回退确定性规则表。配餐/换菜/确认等卡片动作仍用确定性 chip。生成与正文流式并行，不增加首字延迟。
 >
-> `done` 还可带 `sources: object[]`（结构化引用，可选）与 `sections: object[]`（结构化分节，可选）。`sources` 条目在 `{id,title,source,source_id,url,snippet}` 基础上新增：
+> `done` 还可带 `sources: object[]`（结构化引用，可选）与 `sections: object[]`（结构化分节）。`sections` 条目为 `{title: string, points: string[]}`，由 `explain`（为什么这样搭）等分支下发：它是**可选事件字段**（无分节的轮次为空数组），但**一旦非空，前端必须渲染**成可折叠、可锚点的分节卡（IMP-021），不得只显示正文引导语。历史回看从 `app.message.structured_output.sections` 还原。`sources` 条目在 `{id,title,source,source_id,url,snippet}` 基础上新增：
 > - `kind`：`doc | nutrient | reference | notice | symptom | food`；
 > - `fallback_quote`：`{quote,locator,match}`，正文流开始前按用户问题选出的兜底摘录；
 > - `quotes[]`：`{occurrence,quote,locator,match}`，`occurrence` 是该来源在正文中第几次被引用（1-based），`match` 取 `claim`（与这句话最相关）/ `query`（与问题最相关）/ `snippet`（未定位到，展示资料开头）/ `reference`（结构化参考值）/ `notice`（库内暂无参考值）/ `food`（食材每 100g 可食部成分）；

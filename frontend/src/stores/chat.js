@@ -4,7 +4,7 @@ import { streamChat } from '@/api/agent.js'
 import { listConversations, listMessages, renameConversation, deleteConversation } from '@/api/conversation.js'
 import { fetchPlanById } from '@/api/mealPlan.js'
 import { getToken } from '@/api/http.js'
-import { normalizeArtifact, normalizeSources } from '@/utils/schema.js'
+import { normalizeArtifact, normalizeSections, normalizeSources } from '@/utils/schema.js'
 import { groupOf, uid } from '@/utils/format.js'
 import { usePanelStore } from './panel.js'
 
@@ -54,6 +54,8 @@ function toMessage(item) {
     blocks,
     // F5（IMP-063）：历史消息里的结构化引用，回看时原样还原
     sources: normalizeSources(item.sources || (item.structured_output && item.structured_output.sources)),
+    // A12（IMP-021）：结构化分节同样落在 structured_output.sections，回看时还原
+    sections: normalizeSections(item.sections || (item.structured_output && item.structured_output.sections)),
     status: 'done',
     error: '',
     suggestions: [],
@@ -413,6 +415,7 @@ export const useChatStore = defineStore('chat', () => {
       thinking: '',
       thinkingSteps: [],
       sources: [],
+      sections: [],
       createdAt: new Date().toISOString()
     })
 
@@ -501,6 +504,10 @@ export const useChatStore = defineStore('chat', () => {
             // F5：done 帧兜底下发结构化引用；非空时覆盖，确保第二帧 quotes 丢失也能拿到最终版
             if (Array.isArray(payload.sources) && payload.sources.length) {
               aiMsg.sources = normalizeSources(payload.sources)
+            }
+            // A12（IMP-021）：done.sections 是本轮结构化分节的唯一来源；空数组表示本轮无分节
+            if (Array.isArray(payload.sections)) {
+              aiMsg.sections = normalizeSections(payload.sections)
             }
             session.updatedAt = new Date().toISOString()
           }

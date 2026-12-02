@@ -247,6 +247,33 @@ export function normalizeSources(list) {
     .filter(Boolean)
 }
 
+/**
+ * A12（IMP-021）：结构化分节归一化。
+ * 契约：`sections: [{title: string, points: string[]}]`；一旦下发，前端必须渲染，不得静默丢弃。
+ * 兼容 points 元素为 `{text|content|label}`；空标题、空要点的小节丢弃，无内容返回 []。
+ */
+export function normalizeSections(list) {
+  return arr(list)
+    .map((s) => {
+      if (typeof s === 'string') {
+        const title = s.trim()
+        return title ? { title, points: [] } : null
+      }
+      if (!s || typeof s !== 'object') return null
+      const title = str(pick(s, 'title', 'heading', 'name'), '').trim()
+      const points = arr(pick(s, 'points', 'items', 'bullets'))
+        .map((p) =>
+          typeof p === 'string'
+            ? p.trim()
+            : str(pick(p, 'text', 'content', 'label'), '').trim()
+        )
+        .filter(Boolean)
+      if (!title && !points.length) return null
+      return { title: title || '说明', points }
+    })
+    .filter(Boolean)
+}
+
 /* ---------- 枚举展示（只做中文标签，不承载业务映射表） ---------- */
 
 const MEAL_LABELS = { 早: '早餐', 午: '午餐', 晚: '晚餐' }

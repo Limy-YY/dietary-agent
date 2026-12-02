@@ -7,7 +7,7 @@ import { getToken, apiBase, ApiError } from './http.js'
  *   artifact → { type: 'meal_card'|'shopping_list'|'current_plan'|'nutrition_report', payload }
  *   clarify  → { question, missing_fields[] }              信息不足，必须追问
  *   error    → { code, message }                           业务错误码同 REST
- *   done     → { conversation_id, meal_plan_id, finish_reason }
+ *   done     → { conversation_id, meal_plan_id, finish_reason, suggestions?, sources?, sections? }
  * 请求体：{ conversation_id?, message, context?{ meal_plan_id, meal_slot_id, candidate_id, action } }
  */
 export async function streamChat({ conversationId, message, context, signal, onEvent, silent = false }) {
