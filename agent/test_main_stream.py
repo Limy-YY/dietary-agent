@@ -1,6 +1,8 @@
 import asyncio
 import json
+import time
 import unittest
+from unittest.mock import patch
 
 import main as agent_main
 import agent as agent_module
@@ -50,6 +52,106 @@ class MainStreamTests(unittest.TestCase):
         self.assertEqual([e for e, _ in events][-1], "done",
                          "异常后最后一帧必须是 done，否则直连客户端挂起")
         self.assertEqual(events[-1][1].get("finish_reason"), "error")
+
+
+def _followup_result(fallback=None, blocks=None):
+    return {
+        "narration": {"messages": [{"role": "user", "content": "资料：红肉含铁高"}],
+                      "temperature": 0.6, "fallback": ""},
+        "blocks": blocks or [],
+        "suggestions": fallback or ["兜底A", "兜底B"],
+        "_suggestions_context": {
+            "turn": {"kind": "rag_qa", "has_profile": True, "has_plan": False},
+            "prev_suggestions": [],
+        },
+    }
+
+
+def _fake_stream(narration):
+    yield "回答"
+
+
+class FollowupStreamTests(unittest.TestCase):
+    def test_done_carries_llm_suggestions(self):
+        with patch.object(agent_module, "run", return_value=_followup_result()), \
+             patch.object(agent_module, "stream_reply", side_effect=_fake_stream), \
+             patch.object(agent_module, "build_suggestions",
+                          return_value=["经期缺铁怎么补", "维C和铁怎么搭配", "按我的情况排三餐"]) as build:
+            req = agent_main.AgentChatRequest(user_id="u1", message="缺铁吃什么")
+            events = _parse_sse(asyncio.run(_drive(req)))
+
+        self.assertEqual(events[-1][0], "done")
+        self.assertEqual(events[-1][1]["suggestions"],
+                         ["经期缺铁怎么补", "维C和铁怎么搭配", "按我的情况排三餐"])
+        build.assert_called_once()
+
+    def test_followup_timeout_falls_back(self):
+        def slow_build(*args, **kwargs):
+            time.sleep(0.5)
+            return ["慢结果1", "慢结果2"]
+
+        started = time.monotonic()
+        with patch.object(agent_module, "run", return_value=_followup_result()), \
+             patch.object(agent_module, "stream_reply", side_effect=_fake_stream), \
+             patch.object(agent_module, "build_suggestions", side_effect=slow_build), \
+             patch.object(agent_main.config, "FOLLOWUP_TIMEOUT_S", 0.05):
+            req = agent_main.AgentChatRequest(user_id="u1", message="缺铁吃什么")
+            events = _parse_sse(asyncio.run(_drive(req)))
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(events[-1][1]["suggestions"], ["兜底A", "兜底B"])
+        self.assertLess(elapsed, 0.3)
+
+    def test_followup_error_falls_back(self):
+        with patch.object(agent_module, "run", return_value=_followup_result()), \
+             patch.object(agent_module, "stream_reply", side_effect=_fake_stream), \
+             patch.object(agent_module, "build_suggestions", side_effect=RuntimeError("boom")), \
+             patch.object(agent_main.logger, "warning"):
+            req = agent_main.AgentChatRequest(user_id="u1", message="缺铁吃什么")
+            events = _parse_sse(asyncio.run(_drive(req)))
+
+        self.assertEqual(events[-1][0], "done")
+        self.assertEqual(events[-1][1]["suggestions"], ["兜底A", "兜底B"])
+
+    def test_real_build_path_produces_filtered_suggestions(self):
+        with patch.object(agent_module, "run", return_value=_followup_result()), \
+             patch.object(agent_module, "stream_reply", side_effect=_fake_stream), \
+             patch.object(agent_module, "_llm", return_value=object()), \
+             patch.object(agent_module, "_llm_json",
+                          return_value={"suggestions": ["经期缺铁怎么补", "维C和铁怎么搭配"]}):
+            req = agent_main.AgentChatRequest(user_id="u1", message="缺铁吃什么")
+            events = _parse_sse(asyncio.run(_drive(req)))
+
+        self.assertEqual(events[-1][1]["suggestions"], ["经期缺铁怎么补", "维C和铁怎么搭配"])
+
+    def test_cancelled_task_falls_back(self):
+        async def drive():
+            async def cancelled():
+                raise asyncio.CancelledError()
+            task = asyncio.ensure_future(cancelled())
+            await asyncio.sleep(0)
+            return await agent_main._resolve_suggestions(
+                task, {"suggestions": ["兜底A", "兜底B"]})
+
+        self.assertEqual(asyncio.run(drive()), ["兜底A", "兜底B"])
+
+    def test_quick_actions_skips_followup(self):
+        result = {
+            "text": "请选择处理方式",
+            "blocks": [{"type": "quick_actions"}],
+            "suggestions": ["兜底A", "兜底B"],
+            "_suggestions_context": {
+                "turn": {"kind": "report", "has_profile": True, "has_plan": True},
+                "prev_suggestions": [],
+            },
+        }
+        with patch.object(agent_module, "run", return_value=result), \
+             patch.object(agent_module, "build_suggestions") as build:
+            req = agent_main.AgentChatRequest(user_id="u1", message="确认方案")
+            events = _parse_sse(asyncio.run(_drive(req)))
+
+        build.assert_not_called()
+        self.assertEqual(events[-1][1]["suggestions"], ["兜底A", "兜底B"])
 
 
 if __name__ == "__main__":

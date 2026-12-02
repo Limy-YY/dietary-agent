@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from functools import partial
@@ -25,6 +26,7 @@ import backend_client
 import config
 
 app = FastAPI(title="膳食搭配智能体 - Agent 服务", version="0.1.0")
+logger = logging.getLogger(__name__)
 
 
 class AgentChatRequest(BaseModel):
@@ -44,6 +46,56 @@ class AgentChatRequest(BaseModel):
 
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _start_suggestions(req: AgentChatRequest, result: dict):
+    """在正文流式前启动 LLM 追问任务；跳过时返回 None，由规则表兜底。"""
+    ctx = result.get("_suggestions_context") or {}
+    if agent.followup_skipped(result, silent=req.silent,
+                              user_message=req.message, turn=ctx.get("turn")):
+        return None
+    return asyncio.create_task(run_in_threadpool(partial(
+        agent.build_suggestions,
+        req.message,
+        result,
+        ctx.get("turn"),
+        req.history,
+        ctx.get("prev_suggestions") or [],
+    )))
+
+
+async def _resolve_suggestions(task, result: dict) -> list:
+    """LLM 追问优先；正文结束后最多再等 FOLLOWUP_TIMEOUT_S。
+
+    等待预算从「正文流结束」开始算，而不是任务启动时：追问通常与正文并行、
+    在流式期间就已跑完；短回答时给它一次补交卷的机会，避免白白回落规则表。
+    """
+    fallback = result.get("suggestions") or []
+
+    def _accept(values):
+        return (values[:config.FOLLOWUP_MAX_ITEMS]
+                if isinstance(values, list) and len(values) >= 2 else fallback)
+
+    if task is None:
+        return fallback
+    if task.done():
+        try:
+            return _accept(task.result())
+        except asyncio.CancelledError:
+            return fallback
+        except Exception:
+            return fallback
+    done, _ = await asyncio.wait({task}, timeout=config.FOLLOWUP_TIMEOUT_S)
+    if task not in done:
+        task.cancel()
+        return fallback
+    try:
+        return _accept(task.result())
+    except asyncio.CancelledError:
+        return fallback
+    except Exception:
+        logger.warning("followup suggestions failed", exc_info=True)
+        return fallback
 
 
 async def _stream(req: AgentChatRequest):
@@ -125,58 +177,67 @@ async def _stream(req: AgentChatRequest):
             yield _sse("done", {"conversation_id": conv_id, "finish_reason": "error"})
             return
 
-    # A10：sources 先于正文下发。agent.run() 此时已完成检索，sources 已在 result 里；
-    # 前端据此在流式期间就能把 [n] 渲染成上标气泡，不必等 done（避免先露 [1] 再跳变）。
-    sources = result.get("sources") or []
-    if sources and not req.silent:
-        yield _sse("message", {"sources": sources})
+    # B1：LLM 追问与正文流式并行。任务在下面的 yield 让出事件循环时开始执行，
+    # 不阻塞首字；收尾时最多等 FOLLOWUP_TIMEOUT_S，超时/失败回退规则表。
+    suggestion_task = _start_suggestions(req, result)
+    try:
+        # A10：sources 先于正文下发。agent.run() 此时已完成检索，sources 已在 result 里；
+        # 前端据此在流式期间就能把 [n] 渲染成上标气泡，不必等 done（避免先露 [1] 再跳变）。
+        sources = result.get("sources") or []
+        if sources and not req.silent:
+            yield _sse("message", {"sources": sources})
 
-    # 正文先行：narration 走真 token 流（LLM stream=True），否则整段下发固定文本。
-    # 先说话、再落卡，避免「静默蹦卡」的突兀感（对齐主流客户端：文字先导，产物随后淡入）。
-    # silent：静默按钮动作直接跳过叙事（前端已丢弃正文），落卡 + done 即可。
-    narration = result.get("narration")
-    if narration is not None and not req.silent:
-        # 工具已跑完，进入「组织回复」阶段：覆盖最后一条工具状态，填补 LLM 首 token 前的空档
-        yield _sse("status", {"stage": "正在整理回复"})
-        token_q: asyncio.Queue[str | None] = asyncio.Queue()
+        # 正文先行：narration 走真 token 流（LLM stream=True），否则整段下发固定文本。
+        # 先说话、再落卡，避免「静默蹦卡」的突兀感（对齐主流客户端：文字先导，产物随后淡入）。
+        # silent：静默按钮动作直接跳过叙事（前端已丢弃正文），落卡 + done 即可。
+        narration = result.get("narration")
+        if narration is not None and not req.silent:
+            # 工具已跑完，进入「组织回复」阶段：覆盖最后一条工具状态，填补 LLM 首 token 前的空档
+            yield _sse("status", {"stage": "正在整理回复"})
+            token_q: asyncio.Queue[str | None] = asyncio.Queue()
 
-        def _run_stream() -> None:
-            try:
-                for tok in agent.stream_reply(narration):
-                    loop.call_soon_threadsafe(token_q.put_nowait, tok)
-            finally:
-                loop.call_soon_threadsafe(token_q.put_nowait, None)
+            def _run_stream() -> None:
+                try:
+                    for tok in agent.stream_reply(narration):
+                        loop.call_soon_threadsafe(token_q.put_nowait, tok)
+                finally:
+                    loop.call_soon_threadsafe(token_q.put_nowait, None)
 
-        threading.Thread(target=_run_stream, daemon=True).start()
-        while True:
-            tok = await token_q.get()
-            if tok is None:
-                break
-            yield _sse("message", {"delta": tok})
+            threading.Thread(target=_run_stream, daemon=True).start()
+            while True:
+                tok = await token_q.get()
+                if tok is None:
+                    break
+                yield _sse("message", {"delta": tok})
 
-        suffix = result.get("suffix")
-        if suffix:
-            yield _sse("message", {"delta": suffix})
-    elif narration is None and not req.silent:
-        text = result.get("text") or ""
-        if text:
-            yield _sse("message", {"delta": text})
+            suffix = result.get("suffix")
+            if suffix:
+                yield _sse("message", {"delta": suffix})
+        elif narration is None and not req.silent:
+            text = result.get("text") or ""
+            if text:
+                yield _sse("message", {"delta": text})
 
-    # 结构化 block 随后落（后端 chat.py 归一成 artifact；前端卡片淡入）
-    blocks = result.get("blocks") or []
-    if blocks:
-        yield _sse("message", {"meta": {"blocks": blocks}, "conversation_id": conv_id})
+        # 结构化 block 随后落（后端 chat.py 归一成 artifact；前端卡片淡入）
+        blocks = result.get("blocks") or []
+        if blocks:
+            yield _sse("message", {"meta": {"blocks": blocks}, "conversation_id": conv_id})
 
-    yield _sse("done", {
-        "conversation_id": conv_id,
-        "message_id": f"msg_{int(time.time() * 1000)}",
-        "finish_reason": "stop",
-        # B1：快捷追问随 done 下发，后端透传、前端渲染成气泡下方 chip
-        "suggestions": result.get("suggestions") or [],
-        # A10 结构化引用 / A12 结构化分节：done 里保留一份兜底（提前 sources 已随 message 下发）
-        "sources": sources,
-        "sections": result.get("sections") or [],
-    })
+        suggestions = await _resolve_suggestions(suggestion_task, result)
+        agent.remember_suggestions(req.user_id, conv_id, suggestions)
+        yield _sse("done", {
+            "conversation_id": conv_id,
+            "message_id": f"msg_{int(time.time() * 1000)}",
+            "finish_reason": "stop",
+            # B1：快捷追问随 done 下发，后端透传、前端渲染成气泡下方 chip
+            "suggestions": suggestions,
+            # A10 结构化引用 / A12 结构化分节：done 里保留一份兜底（提前 sources 已随 message 下发）
+            "sources": sources,
+            "sections": result.get("sections") or [],
+        })
+    finally:
+        if suggestion_task is not None and not suggestion_task.done():
+            suggestion_task.cancel()
 
 
 @app.post("/chat")

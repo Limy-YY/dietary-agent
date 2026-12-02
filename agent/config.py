@@ -29,6 +29,11 @@ def _env(key: str, default: str) -> str:
     return os.getenv(key, default)
 
 
+def _env_bool(key: str, default: bool) -> bool:
+    raw = _env(key, "1" if default else "0").strip().lower()
+    return raw not in ("0", "false", "no", "off", "")
+
+
 # ---- 服务自身 ----
 AGENT_HOST: str = _env("AGENT_HOST", "127.0.0.1")
 AGENT_PORT: int = int(_env("AGENT_PORT", "8001"))
@@ -45,6 +50,16 @@ DATABASE_URL: str = _env(
 DEEPSEEK_API_KEY: str = _env("DEEPSEEK_API_KEY", "")
 DEEPSEEK_MODEL: str = _env("DEEPSEEK_MODEL", "deepseek-v4-flash")
 DEEPSEEK_BASE_URL: str = _env("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+
+# ---- 快捷追问（LLM 动态生成；失败/超时回落规则表）----
+FOLLOWUP_LLM_ENABLED: bool = _env_bool("FOLLOWUP_LLM_ENABLED", True)
+FOLLOWUP_TIMEOUT_S: float = float(_env("FOLLOWUP_TIMEOUT_S", "2.0"))          # 正文结束后等待预算
+FOLLOWUP_LLM_TIMEOUT_S: float = float(_env("FOLLOWUP_LLM_TIMEOUT_S", "5.0"))  # SDK 请求超时
+FOLLOWUP_MAX_CONCURRENCY: int = int(_env("FOLLOWUP_MAX_CONCURRENCY", "8"))
+# deepseek-v4-flash 会先消耗 ~150 reasoning tokens；预算太小会导致 content 为空。
+FOLLOWUP_MAX_TOKENS: int = int(_env("FOLLOWUP_MAX_TOKENS", "400"))
+FOLLOWUP_MAX_ITEMS: int = int(_env("FOLLOWUP_MAX_ITEMS", "3"))
+FOLLOWUP_TEMPERATURE: float = float(_env("FOLLOWUP_TEMPERATURE", "0.5"))
 
 # ---- 后端代码路径（用于 import app.services.rule_engine）----
 BACKEND_DIR: str = _env("BACKEND_DIR", str(_BACKEND_DIR))

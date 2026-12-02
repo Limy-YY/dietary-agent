@@ -71,7 +71,8 @@
 | BUG-051 | 膳食报告钠参考值取 AI=1500mg 当上限，与候选 2000mg 口径冲突 + AI 语义用反 | 后端报告 | 已修（2026-11-21） |
 | BUG-052 | 点餐卡「为什么这样搭」解释回答后附「当前规划」卡（后端 current_plan 当聊天卡下发） | 后端 chat.py | 已修（2026-11-24） |
 | BUG-053 | 症状咨询回复末尾免责声明重复（LLM 正文 + 确定性后缀各写一遍） | Agent 叙事 | 未修 |
-| BUG-054 | 知识问答(rag_qa)回复末尾「来源」重复两次（LLM 正文 + 确定性后缀各写一遍） | Agent 叙事 | 未修 |
+| BUG-054 | 知识问答(rag_qa)回复末尾「来源」重复两次（LLM 正文 + 确定性后缀各写一遍） | Agent 叙事 | 已修（2026-12-02） |
+| BUG-059 | 快捷追问与上一轮无关：已建档用户仍被推荐「现在建档」 | Agent `_suggestions` / 前端展示 | 已修（2026-12-02） |
 
 ---
 
@@ -627,3 +628,27 @@
 - **状态**：已修（2026-12-02 验收复核）。
 - **修复**：① 前置校验只强制「基础菜必须存在」，缺失的 -LS 改为 `NOTICE` 并按基础菜派生；② 新增第 6b 步：库内存在但脚本未覆盖的 -LS，按基础菜复制步骤并把「精盐 基础菜克数」替换为本菜克数；③ 第 7 步改为按 `source_row ->> 'method'` 全量归一 `method_text`，DISH-179 仍固定「开袋即食」。实测：222/222 有步骤、每道 2~3 条、`method_text` 长文本 0、-LS 与基础菜一致，断言通过并 `COMMIT`（步骤 204 + 派生 18 + method_text 86）。
 - **关联**：任务书 D1 / IMP-011；`database/61_做法步骤验收结果.txt` 为旧 222 基线（-LS 集合不同）的记录。
+
+## BUG-059 · 快捷追问与上一轮无关：已建档用户仍被推荐「现在建档」
+
+- **现象**：完成「现在建档 → 先排今天的三餐 → 我需要哪些营养素」几轮后，气泡下方仍出现 `现在建档 / 先排今天的三餐 / 我需要哪些营养素` 三枚 chip。用户已建档、正问营养素，chip 却回到建档，和上一轮内容脱节。
+- **层面**：Agent 快捷追问生成（`agent/agent.py`）+ 前端展示范围。
+- **根因**：
+  1. [_suggestions](github仓库/agent/agent.py#L2015) 直接对回复正文做关键词子串匹配：`if "档案" in text`。营养问答的约束提示里本身就有「用户档案硬约束」，模型也常写「结合你的档案来看」，于是**只要正文提到档案就推「现在建档」**，与用户是否已建档无关。
+  2. 其余分支同样是文本猜测（`"报告" in text` / `"营养素" in text`），无法区分「刚生成报告」「建档追问缺项」「RAG 回答」等状态。
+  3. 前端每条历史 AI 消息都保留自己的 chip（[ChatMessage.vue](github仓库/frontend/src/components/chat/ChatMessage.vue#L110)），旧回复的过期 chip 不会随新一轮收起。
+- **状态**：已修（2026-12-02）。
+- **修复**：
+  1. **改看结构化事实**：`_run` 在解析出 intent / profile 后把 `{kind, has_profile}` 写入本轮快照 `_last_turn`（建档成功后刷新为 `True`）；`run()` 把它传给 `_suggestions`，不再猜正文。每轮开头清空快照，早退分支不会读到陈旧的上一轮值。
+  2. **按状态分支**：先看结构化产物（meal_card / report / shopping_list / quick_actions），再按 intent 给下一步；`profile_build` 且 `has_profile=False` 时只给「先排今天的三餐 / 查营养素推荐量」，不再推「现在建档」原地打转；只有 `has_profile is False` 的兜底才出现建档 chip；`quick_actions` 已自带动作时不再叠加重复 chip。
+  3. **前端只挂最新一条**：`ChatPane.vue` 计算 `lastAiId` 并传 `is-last`，`ChatMessage.vue` 的 `showSuggestions` 增加 `props.isLast`；新一轮发送后旧 chip 立即收起。
+- **验证**：新增 `agent/test_v22_suggestions.py`（10 例：含「正文出现档案但不推建档」「建档成功刷新 has_profile」「无方案时不推营养分析」「fixed 不推确认」「quick_actions 不重复」）；Agent 全量 73 例通过；`npm run build` 通过。
+
+## BUG-060 · 档案里 unknown/suspected 疾病被当成已确诊转述给用户
+
+- **现象**：`demo-user` 档案里高血压、糖尿病、痛风状态均为 `unknown`，但营养问答回复写「你有高血压」，配餐叙事写「你有痛风史」，把未确认的疾病当成既成事实。
+- **层面**：Agent 档案摘要（`agent/agent.py` 的 `_profile_brief` / `_profile_constraints`）。
+- **根因**：两处都用 `list((profile.get("conditions") or {}).keys())`，不区分 `status`，`unknown / suspected` 与 `confirmed` 一起进入提示词；违反三态语义（仅 confirmed 参与规则，见 `backend/app/services/rule_engine/models.py` 的 `confirmed_conditions`）。
+- **状态**：已修（2026-12-02）。
+- **修复**：新增 `_confirmed_conditions(profile)`，只保留 `status == "confirmed"` 的疾病；`_profile_brief` 的「疾病」与 `_profile_constraints` 的硬约束摘要均改用它。unknown/suspected 不再出现在提示词里。
+- **验证**：`demo-user` 重跑「生成一日三餐」不再出现痛风提醒（海产建议改为通用表述）；「钙每天补多少」不再出现「你有高血压」。`py_compile` 通过。

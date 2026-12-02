@@ -20,6 +20,7 @@
       v-for="m in chat.messages"
       :key="m.id"
       :message="m"
+      :is-last="m.id === lastAiId"
       @phrase="send"
       @retry="(id) => chat.retry(id)"
     />
@@ -33,7 +34,7 @@
 </template>
 
 <script setup>
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import ChatMessage from './ChatMessage.vue'
 import ChatComposer from './ChatComposer.vue'
 import WelcomeScreen from './WelcomeScreen.vue'
@@ -43,6 +44,14 @@ import logo from '@/assets/logo.jpg'
 const chat = useChatStore()
 const scrollEl = ref(null)
 const autoStick = ref(true)
+// 快捷追问只挂在最新一条 AI 回复下（对齐主流客户端）：旧回复的 chip 会随新一轮发送自动收起。
+const lastAiId = computed(() => {
+  const list = chat.messages || []
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].role === 'ai') return list[i].id
+  }
+  return ''
+})
 
 function onScroll() {
   const el = scrollEl.value

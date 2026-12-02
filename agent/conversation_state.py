@@ -46,6 +46,22 @@ def locked(user_id,conversation_id):
         entry.touched=monotonic();entry.state['revision']=int(entry.state.get('revision') or 0)+1
         yield entry.state
 
+def remember_suggestions(user_id,conversation_id,suggestions):
+    """记录上一轮最终追问。非阻塞：该会话正被请求持锁时放弃写入，不拖慢事件循环。"""
+    try:
+        key=normalize(user_id,conversation_id)
+    except ValueError:
+        return
+    with _guard:
+        _cleanup(monotonic());entry=_entries.get(key)
+    if entry is None or not entry.lock.acquire(blocking=False):
+        return
+    try:
+        entry.state['_last_suggestions']=[str(s) for s in (suggestions or []) if s][:4]
+    finally:
+        entry.lock.release()
+
+
 def clear_for_tests():
     with _guard:_entries.clear()
 

@@ -164,7 +164,11 @@ import RendererHost from '@/components/renderer/RendererHost.vue'
 import ClarifyBlock from './ClarifyBlock.vue'
 import { renderMarkdown } from '@/utils/markdown.js'
 
-const props = defineProps({ message: { type: Object, required: true } })
+const props = defineProps({
+  message: { type: Object, required: true },
+  // 是否最新一条 AI 回复：快捷追问只在该条下展示，避免旧气泡残留过期 chip。
+  isLast: { type: Boolean, default: true }
+})
 defineEmits(['phrase', 'retry'])
 
 const rootRef = ref(null)
@@ -428,7 +432,7 @@ const thinkingRecord = computed(() => {
 
 // 快捷追问 chip：只在回复完成后、且有建议时展示（IMP-027 / B1，suggestions 已由 store 归一化为字符串数组）
 const showSuggestions = computed(
-  () => props.message.status === 'done' && (props.message.suggestions || []).length > 0
+  () => props.isLast && props.message.status === 'done' && (props.message.suggestions || []).length > 0
 )
 </script>
 
