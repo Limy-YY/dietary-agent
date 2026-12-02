@@ -135,6 +135,7 @@
         role="tooltip"
         @pointerenter="cancelHide"
         @pointerleave="scheduleHide"
+        @pointerdown="onPopoverPointerDown"
       >
         <div class="cite-popover-head">
           <span class="cite-popover-badge">{{ badgeOf(popover.source) }}</span>
@@ -205,6 +206,8 @@ let activeChip = null
 let showTimer = 0
 let hideTimer = 0
 let flashTimer = 0
+// 正在卡片内拖滚动条 / 按下时，不要被 pointerleave 关掉
+let popoverDragging = false
 
 const sourceList = computed(() =>
   (props.message.sources || []).filter((s) => s && typeof s === 'object')
@@ -279,7 +282,8 @@ function matchLabel(match) {
     query: '按你的问题匹配',
     snippet: '未找到对应原句，展示资料开头',
     reference: '参考值',
-    notice: '库内暂无参考值'
+    notice: '库内暂无参考值',
+    food: '每 100g 可食部'
   }[match] || ''
 }
 
@@ -324,6 +328,7 @@ function badgeOf(s) {
   if (s.kind === 'reference') return '营养参考值'
   if (s.kind === 'notice') return '提示'
   if (s.kind === 'symptom') return '症状线索'
+  if (s.kind === 'food') return '食材成分'
   if (id.startsWith('DG-') || source.includes('膳食指南')) return '膳食指南'
   if (id.includes('DRIs') || source.includes('参考摄入量')) return '营养参考值'
   if (id.startsWith('NHC') || source.includes('食养指南')) return '食养指南'
@@ -408,8 +413,28 @@ function hideNow() {
 }
 
 function scheduleHide() {
+  if (popoverDragging) return
   clearTimeout(hideTimer)
   hideTimer = setTimeout(hideNow, 140)
+}
+
+/** 卡片内部滚动（滚轮 / 滚动条 / 长摘录块）不关闭；只有页面/聊天区滚动才关闭 */
+function onWindowScroll(ev) {
+  const target = ev.target
+  if (target instanceof Element && target.closest?.('.cite-popover')) return
+  hideNow()
+}
+
+function onPopoverPointerDown() {
+  popoverDragging = true
+  cancelHide()
+}
+
+function onDocPointerUp(ev) {
+  if (!popoverDragging) return
+  popoverDragging = false
+  if (ev.target?.closest?.('.cite-popover')) return
+  scheduleHide()
 }
 
 function onPointerOver(ev) {
@@ -491,15 +516,17 @@ function onDocPointerDown(ev) {
 }
 
 onMounted(() => {
-  window.addEventListener('scroll', hideNow, true)
+  window.addEventListener('scroll', onWindowScroll, true)
   window.addEventListener('resize', hideNow)
   document.addEventListener('pointerdown', onDocPointerDown, true)
+  document.addEventListener('pointerup', onDocPointerUp, true)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('scroll', hideNow, true)
+  window.removeEventListener('scroll', onWindowScroll, true)
   window.removeEventListener('resize', hideNow)
   document.removeEventListener('pointerdown', onDocPointerDown, true)
+  document.removeEventListener('pointerup', onDocPointerUp, true)
   clearTimeout(showTimer)
   clearTimeout(hideTimer)
   clearTimeout(flashTimer)
@@ -692,6 +719,9 @@ const showSuggestions = computed(
   background: var(--cite-popover-bg, #fff);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #c8d6cc transparent;
   animation: cite-pop-in 0.12s ease-out;
 }
 @keyframes cite-pop-in {
@@ -752,6 +782,7 @@ const showSuggestions = computed(
   line-height: 1.75;
   max-height: 7.5em;
   overflow-y: auto;
+  overscroll-behavior: contain;
   white-space: normal;
 }
 
