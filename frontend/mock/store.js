@@ -41,6 +41,9 @@ function bmrTarget(p) {
   return Math.round((bmr * pal) / 10) * 10
 }
 
+// 注意：app.profile.cooking_equipment / religious_ethical 是数据库历史列，
+// 未进入档案 API（backend PROFILE_SQL / UserProfile）的返回契约，因此 mock 也不返回，
+// 不要在 e2e 中断言这两个字段。
 const DEFAULT_PROFILE = {
   user_id: 'demo-user',
   name: '小膳',
@@ -72,9 +75,9 @@ export const state = {
   archiveSeq: 500
 }
 
-/** 仅 mock 联调使用：把内存状态清回初始值 */
-export function resetState() {
-  state.profile = JSON.parse(JSON.stringify(DEFAULT_PROFILE))
+/** 仅 mock 联调使用：把内存状态清回初始值；profile='empty' 时清空档案以验证空态 */
+export function resetState(profileMode = 'demo') {
+  state.profile = profileMode === 'empty' ? null : JSON.parse(JSON.stringify(DEFAULT_PROFILE))
   state.plans = []
   state.currentPlanId = null
   state.planSeq = 101
@@ -100,7 +103,10 @@ export function normalizeConditions(input) {
 }
 
 export function saveProfile(payload) {
-  const next = { ...state.profile }
+  // 支持从「无档案」直接创建，不再依赖一份预置的默认档案
+  const next = state.profile
+    ? { ...state.profile }
+    : { user_id: 'demo-user', conditions: normalizeConditions({}) }
   const writable = [
     'name', 'avatar', 'gender', 'age', 'height_cm', 'weight_kg',
     'goal_code', 'activity_level', 'allergies'
@@ -109,9 +115,11 @@ export function saveProfile(payload) {
     if (payload[k] !== undefined) next[k] = payload[k]
   })
   if (payload.conditions !== undefined) next.conditions = normalizeConditions(payload.conditions)
-  next.gender = next.gender === '男' ? '男' : '女'
+  // 不再把非「男」强制归为「女」；合法性由 PUT 校验兜底
   next.goal_name = GOAL_NAMES[next.goal_code] || ''
   next.allergies = Array.isArray(next.allergies) ? next.allergies.filter((x) => x && x !== '无') : []
+  // 与后端 ProfileUpsertRequest 的默认值一致：未选择活动水平时按久坐少动
+  next.activity_level = next.activity_level || '久坐少动'
   // 只读字段：target_calories 由后端按 BMR×PAL 计算，忽略请求体里的值
   next.target_calories = bmrTarget(next)
   state.profile = next
@@ -146,6 +154,9 @@ function rangePlanType(start, end) {
 }
 
 export function createPlan({ start_date, end_date, plan_type, goal_code, candidates_per_slot, meal_types }) {
+  if (!state.profile) {
+    return { error: { code: 1004, message: '用户档案不存在，请先建档' } }
+  }
   const start = start_date
   const end = end_date
   const s = new Date(`${start}T00:00:00`)
@@ -408,7 +419,7 @@ export function addArchivedReport(sourceReport, { type = 'week', windowDays = 7 
   state.archiveSeq = (state.archiveSeq || 500) + 1
   const copy = JSON.parse(JSON.stringify(sourceReport))
   copy.nutrition_report_id = state.archiveSeq
-  copy.user_id = state.profile.user_id
+  copy.user_id = state.profile?.user_id || 'demo-user'
   copy.report_type = type
   copy.window_days = windowDays
   // 周/月报告的回看区间按口径回推，避免面板上出现「1 天覆盖月报告」的错位

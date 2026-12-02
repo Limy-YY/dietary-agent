@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 
 const BASE = process.env.E2E_BASE || 'http://127.0.0.1:5173'
-const TOKEN = process.env.E2E_TOKEN || 'demo-jwt-token'
+let TOKEN = process.env.E2E_TOKEN || ''
 
 let passed = 0
 const failures = []
@@ -41,6 +41,22 @@ async function api(path, { method = 'GET', body, token = TOKEN } = {}) {
   } catch (e) {
     throw new Error(`非 JSON 响应（${res.status}）：${text.slice(0, 120)}`)
   }
+}
+
+/** 没有 E2E_TOKEN 时，用「游客体验」拿一个真实可用的 token。 */
+async function ensureToken() {
+  if (TOKEN) return TOKEN
+  const res = await fetch(`${BASE}/api/auth/guest`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  })
+  const body = await res.json()
+  if (!body || body.code !== 0 || !body.data || !body.data.token) {
+    throw new Error(`获取游客 token 失败：${(body && body.message) || res.status}`)
+  }
+  TOKEN = body.data.token
+  return TOKEN
 }
 
 /**
@@ -134,7 +150,20 @@ function selectedDishText(slot) {
 async function main() {
   console.log(`\n端到端联调（v1.2）· ${BASE}\n`)
 
-  /* 0. 服务可达 */
+  /* 0.2 获取登录 token（游客体验；可用 E2E_TOKEN 覆盖） */
+  {
+    const s = step('获取登录 token')
+    try {
+      await ensureToken()
+      s.ok(process.env.E2E_TOKEN ? '使用 E2E_TOKEN' : '游客 token')
+    } catch (e) {
+      s.fail(e)
+      console.log('\n先启动 dev server：npm run dev\n')
+      process.exit(1)
+    }
+  }
+
+  /* 0. 服务可达（mock 的健康检查也在 token 守卫之后，所以放在取 token 之后） */
   {
     const s = step('GET /api/health')
     try {
@@ -154,8 +183,8 @@ async function main() {
     const s = step('POST /api/__reset（仅 mock）')
     try {
       const r = await api('/api/__reset', { method: 'POST' })
-      assert.equal(r.code, 0)
-      s.ok('状态已重置')
+      if (r.code === 0) s.ok('状态已重置')
+      else s.ok('跳过（当前不是 Mock 后端）')
     } catch (e) {
       s.fail(e)
     }
@@ -183,7 +212,6 @@ async function main() {
       profile = r.data
       assert.ok(profile.gender && profile.age && profile.height_cm && profile.weight_kg, '必填字段缺失')
       assert.ok(profile.goal_code && profile.goal_name, 'goal_code / goal_name 缺失')
-      assert.ok(Array.isArray(profile.cooking_equipment), 'cooking_equipment 应为数组')
       assert.ok(profile.conditions && profile.conditions.hypertension, 'conditions 三态缺失')
       assert.equal(profile.sex, undefined, '不允许再出现 sex 兼容字段')
       assert.ok(Number.isFinite(Number(profile.target_calories)), 'target_calories 缺失')
@@ -367,7 +395,8 @@ async function main() {
       const current = Number(profile.weight_kg)
       const target = current === 62 ? 60 : 62
       const before = profile.target_calories
-      const r = await api('/api/profile', { method: 'PUT', body: { weight_kg: target } })
+      // 后端 PUT 要求五个核心字段齐全，这里带完整档案只改体重
+      const r = await api('/api/profile', { method: 'PUT', body: { ...profile, weight_kg: target } })
       assert.equal(r.code, 0)
       assert.equal(Number(r.data.weight_kg), target)
       assert.notEqual(r.data.target_calories, before, 'target_calories 未重算')
@@ -412,9 +441,47 @@ async function main() {
   {
     const s = step('PUT /api/profile goal_code 非法 → 1001')
     try {
-      const r = await api('/api/profile', { method: 'PUT', body: { goal_code: 'burn_fat' } })
+      const r = await api('/api/profile', { method: 'PUT', body: { ...profile, goal_code: 'burn_fat' } })
       assert.equal(r.code, 1001)
       s.ok(r.message)
+    } catch (e) {
+      s.fail(e)
+    }
+  }
+
+  /* 13. 空档案 → 建档必填校验（仅 Mock 支持清空档案） */
+  {
+    const s = step('空档案建档：GET 1004 → 部分 PUT 1001 → 完整 PUT 成功')
+    try {
+      const reset = await api('/api/__reset?profile=empty', { method: 'POST' })
+      if (reset.code !== 0) {
+        s.ok('跳过（当前不是 Mock 后端）')
+      } else {
+        const g = await api('/api/profile')
+        assert.equal(g.code, 1004)
+        const partial = await api('/api/profile', { method: 'PUT', body: { weight_kg: 60 } })
+        assert.equal(partial.code, 1001)
+        const full = await api('/api/profile', {
+          method: 'PUT',
+          body: {
+            name: null,
+            avatar: null,
+            gender: '女',
+            age: 30,
+            height_cm: 165,
+            weight_kg: 55,
+            goal_code: 'maintain',
+            conditions: {},
+            allergies: []
+          }
+        })
+        assert.equal(full.code, 0)
+        assert.equal(full.data.activity_level, '久坐少动', '未选活动水平应按久坐少动估算')
+        const reread = await api('/api/profile')
+        assert.equal(reread.code, 0)
+        assert.equal(Number(reread.data.age), 30)
+        s.ok('空态 / 必填 / 默认活动水平校验通过')
+      }
     } catch (e) {
       s.fail(e)
     }

@@ -6,13 +6,29 @@
     top="8vh"
     append-to-body
     @open="onOpen"
+    @closed="onClosed"
   >
     <!-- 查看态 -->
     <div v-if="mode === 'view'">
-      <div v-if="!profile.profile" class="sk-wrap">
+      <!-- 首次加载中 -->
+      <div v-if="profile.loading && !profile.loaded" class="sk-wrap">
         <div class="skeleton sk-line" style="width: 60%"></div>
         <div class="skeleton sk-line" style="width: 80%"></div>
         <div class="skeleton sk-line" style="width: 45%"></div>
+      </div>
+
+      <!-- 加载失败：可重试，不要把「失败」当成「无档案」 -->
+      <div v-else-if="profile.error && !profile.hasProfile" class="profile-empty">
+        <p class="pe-title">档案加载失败</p>
+        <p class="pe-sub">{{ profile.error }}</p>
+        <el-button @click="retryLoad">重新加载</el-button>
+      </div>
+
+      <!-- 确认无档案（游客 / 新注册用户首次进入） -->
+      <div v-else-if="!profile.hasProfile" class="profile-empty">
+        <p class="pe-title">还没有个人档案</p>
+        <p class="pe-sub">补充性别、年龄、身高、体重与健康目标后，膳宝才能按你的情况配餐。</p>
+        <el-button type="primary" @click="enterEdit">现在建档</el-button>
       </div>
 
       <template v-else>
@@ -30,7 +46,7 @@
         <div class="pf-list">
           <div class="pf-li">
             <span class="pf-k">性别</span>
-            <span class="pf-v">{{ p.gender || '—' }}</span>
+            <span class="pf-v">{{ displayText(p.gender) }}</span>
           </div>
           <div class="pf-li">
             <span class="pf-k">年龄</span>
@@ -56,7 +72,7 @@
           </div>
           <div class="pf-li">
             <span class="pf-k">活动水平</span>
-            <span class="pf-v">{{ p.activity_level || '未填写' }}</span>
+            <span class="pf-v">{{ displayText(p.activity_level) }}</span>
           </div>
           <div class="pf-li">
             <span class="pf-k">疾病限制</span>
@@ -73,7 +89,9 @@
             <span class="pf-k">过敏原</span>
             <div class="pf-v pf-tags">
               <span v-for="a in p.allergies || []" :key="a" class="pf-tag">{{ a }}</span>
-              <span v-if="!(p.allergies || []).length" class="pf-tag">无</span>
+              <!-- null/undefined = 未问过（未填写）；空数组 = 契约约定的「无限制」 -->
+              <span v-if="p.allergies == null" class="pf-tag pf-tag-muted">未填写</span>
+              <span v-else-if="!p.allergies.length" class="pf-tag">无</span>
             </div>
           </div>
           <div class="pf-li">
@@ -105,21 +123,40 @@
 
         <el-row :gutter="12">
           <el-col :span="8">
-            <el-form-item label="性别" :class="{ 'pf-hl': isHl('gender') }">
-              <el-select v-model="form.gender" style="width: 100%">
+            <el-form-item label="性别" required :class="{ 'pf-hl': isHl('gender') }">
+              <el-select
+                v-model="form.gender"
+                placeholder="请选择性别"
+                clearable
+                :value-on-clear="null"
+                style="width: 100%"
+              >
                 <el-option label="女" value="女" />
                 <el-option label="男" value="男" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="年龄" :class="{ 'pf-hl': isHl('age') }">
-              <el-input-number v-model="form.age" :min="10" :max="100" :controls="false" style="width: 100%" />
+            <el-form-item label="年龄" required :class="{ 'pf-hl': isHl('age') }">
+              <!-- 用 text 输入而非 type=number：后者在中文输入法/全角数字下会吞键，且默认居中 -->
+              <el-input
+                v-model="form.age"
+                inputmode="numeric"
+                placeholder="请输入年龄"
+                style="width: 100%"
+                @input="form.age = sanitizeNumber($event)"
+              />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="健康目标" :class="{ 'pf-hl': isHl('goal_code') }">
-              <el-select v-model="form.goal_code" style="width: 100%">
+            <el-form-item label="健康目标" required :class="{ 'pf-hl': isHl('goal_code') }">
+              <el-select
+                v-model="form.goal_code"
+                placeholder="请选择健康目标"
+                clearable
+                :value-on-clear="null"
+                style="width: 100%"
+              >
                 <el-option v-for="g in GOAL_OPTIONS" :key="g.value" :label="g.label" :value="g.value" />
               </el-select>
             </el-form-item>
@@ -128,22 +165,41 @@
 
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="身高（cm）" :class="{ 'pf-hl': isHl('height_cm') }">
-              <el-input-number v-model="form.height_cm" :min="120" :max="220" :controls="false" style="width: 100%" />
+            <el-form-item label="身高（cm）" required :class="{ 'pf-hl': isHl('height_cm') }">
+              <el-input
+                v-model="form.height_cm"
+                inputmode="decimal"
+                placeholder="请输入身高"
+                style="width: 100%"
+                @input="form.height_cm = sanitizeNumber($event, { decimal: true })"
+              />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="体重（kg）" :class="{ 'pf-hl': isHl('weight_kg') }">
-              <el-input-number v-model="form.weight_kg" :min="30" :max="200" :controls="false" style="width: 100%" />
+            <el-form-item label="体重（kg）" required :class="{ 'pf-hl': isHl('weight_kg') }">
+              <el-input
+                v-model="form.weight_kg"
+                inputmode="decimal"
+                placeholder="请输入体重"
+                style="width: 100%"
+                @input="form.weight_kg = sanitizeNumber($event, { decimal: true })"
+              />
             </el-form-item>
           </el-col>
         </el-row>
 
         <div class="pf-group" :class="{ 'pf-hl-group': isHl('activity_level') }">
           <span class="field-label">活动水平</span>
-          <el-select v-model="form.activity_level" style="width: 100%">
+          <el-select
+            v-model="form.activity_level"
+            placeholder="未选择时按久坐少动估算"
+            clearable
+            :value-on-clear="null"
+            style="width: 100%"
+          >
             <el-option v-for="a in ACTIVITY_OPTIONS" :key="a.value" :label="a.label" :value="a.value" />
           </el-select>
+          <div class="field-hint">不选择时，能量目标按「久坐少动」估算。</div>
         </div>
 
         <div class="pf-group" :class="{ 'pf-hl-group': isHl('conditions') }">
@@ -164,18 +220,21 @@
           <PillGroup v-model="form.allergies" :options="ALLERGY_OPTIONS" allow-custom />
         </div>
       </el-form>
+      <div v-if="missingFields.length" class="form-error">
+        请先补全：{{ missingFields.map((f) => FIELD_LABELS[f]).join('、') }}
+      </div>
       <div class="modal-note">
-        能量目标会根据你的身高、体重、年龄、性别自动计算，无需手动填写。
+        带 * 的核心字段需填齐后才能保存；能量目标会根据你的身高、体重、年龄、性别与活动水平自动计算。
       </div>
     </div>
 
     <template #footer>
       <div v-if="mode === 'view'" style="display: flex; justify-content: flex-end">
-        <el-button type="primary" @click="mode = 'edit'">编辑档案</el-button>
+        <el-button v-if="profile.hasProfile" type="primary" @click="enterEdit">编辑档案</el-button>
       </div>
       <div v-else style="display: flex; justify-content: flex-end; gap: 10px">
         <el-button @click="cancelEdit">取消</el-button>
-        <el-button type="primary" :loading="profile.saving" @click="save">保存</el-button>
+        <el-button type="primary" :loading="profile.saving" :disabled="!formReady" @click="save">保存</el-button>
       </div>
     </template>
   </el-dialog>
@@ -192,7 +251,6 @@ const ui = useUi()
 const profile = useProfileStore()
 
 const highlightFields = computed(() => new Set(ui.profileHighlight || []))
-const isHl = (field) => highlightFields.value.has(field)
 
 /** 展示层文案：中文名称不落业务映射表，仅用于表单选项与兜底展示 */
 const GOAL_OPTIONS = [
@@ -237,7 +295,7 @@ const mode = computed({
 const p = computed(() => profile.profile || {})
 const isImageAvatar = computed(() => String(p.value.avatar || '').startsWith('data:image'))
 const goalLabel = computed(
-  () => p.value.goal_name || GOAL_OPTIONS.find((g) => g.value === p.value.goal_code)?.label || '未设置'
+  () => p.value.goal_name || GOAL_OPTIONS.find((g) => g.value === p.value.goal_code)?.label || '未填写'
 )
 /** 铁律 null≠0：只有 null/undefined 才判「未计算」，0 或非法值也如实呈现为数字，不做假兜底 */
 const targetKcalText = computed(() => {
@@ -271,19 +329,38 @@ function fmtValue(v, unit) {
   return `${v} ${unit}`
 }
 
+/** 文本/枚举类缺失显示「未填写」，与数值类的「—」区分 */
+function displayText(v) {
+  return v === null || v === undefined || v === '' ? '未填写' : String(v)
+}
+
+/** 建档核心字段：填齐后后端才接受（backend/app/schemas/profile.py） */
+const CORE_FIELDS = ['gender', 'age', 'height_cm', 'weight_kg', 'goal_code']
+const FIELD_LABELS = {
+  gender: '性别',
+  age: '年龄',
+  height_cm: '身高',
+  weight_kg: '体重',
+  goal_code: '健康目标'
+}
+
 const form = reactive({
   name: '',
   avatar: '',
-  gender: '女',
-  age: 26,
-  height_cm: 158,
-  weight_kg: 58,
-  goal_code: 'fat_loss',
-  activity_level: '久坐少动',
+  gender: null,
+  age: null,
+  height_cm: null,
+  weight_kg: null,
+  goal_code: null,
+  activity_level: null,
   conditions: {},
   allergies: []
 })
 const backup = ref(null)
+// 档案加载完成前禁用保存，避免用半截表单误覆盖真实档案
+const formReady = ref(false)
+// 只有用户点过保存后才显示缺失高亮，避免一打开就飘红
+const attemptedSave = ref(false)
 
 function emptyConditions() {
   const out = {}
@@ -291,6 +368,43 @@ function emptyConditions() {
     out[id] = 'unknown'
   })
   return out
+}
+
+/** 表单回到空白态：核心字段一律 null，不预填任何数值 */
+function resetForm() {
+  form.name = ''
+  form.avatar = ''
+  form.gender = null
+  form.age = null
+  form.height_cm = null
+  form.weight_kg = null
+  form.goal_code = null
+  form.activity_level = null
+  form.conditions = emptyConditions()
+  form.allergies = []
+}
+
+/** 空值→null，有限数字原样保留（遵守 null≠0，不把 0 当成缺失吞掉） */
+function numOrNull(v) {
+  if (v === null || v === undefined || v === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
+/**
+ * 数字输入净化：全角数字转半角，只保留数字与（可选）一个小数点。
+ * 不用 el-input-number 的原因：它渲染 type=number，中文输入法/全角数字下可能吞键。
+ */
+function sanitizeNumber(value, { decimal = false } = {}) {
+  let s = String(value ?? '')
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/．/g, '.')
+  s = s.replace(decimal ? /[^\d.]/g : /\D/g, '')
+  if (decimal) {
+    const dot = s.indexOf('.')
+    if (dot >= 0) s = s.slice(0, dot + 1) + s.slice(dot + 1).replace(/\./g, '')
+  }
+  return s
 }
 
 /** 空列表或含「无」→ 回显为 ['无']，与后端「空数组=无限制」口径对齐，保证编辑态能看到选中态 */
@@ -301,15 +415,19 @@ function toNoneList(list) {
 
 function fillForm() {
   const pr = profile.profile || {}
-  form.name = pr.name || '小膳'
-  form.avatar = pr.avatar || '🍃'
-  form.gender = pr.gender === '男' ? '男' : '女'
-  form.age = Number(pr.age) || 26
-  form.height_cm = Number(pr.height_cm) || 158
-  form.weight_kg = Number(pr.weight_kg) || 58
-  form.goal_code = pr.goal_code || 'fat_loss'
-  form.activity_level = pr.activity_level || '久坐少动'
-  form.allergies = toNoneList(pr.allergies)
+  form.name = pr.name ?? ''
+  form.avatar = pr.avatar ?? ''
+  // 只有明确是男/女才回填；null/旧值一律留空，不默认成「女」
+  form.gender = pr.gender === '男' || pr.gender === '女' ? pr.gender : null
+  form.age = numOrNull(pr.age)
+  form.height_cm = numOrNull(pr.height_cm)
+  form.weight_kg = numOrNull(pr.weight_kg)
+  form.goal_code = GOAL_OPTIONS.some((g) => g.value === pr.goal_code) ? pr.goal_code : null
+  form.activity_level = ACTIVITY_OPTIONS.some((a) => a.value === pr.activity_level)
+    ? pr.activity_level
+    : null
+  // 无档案时过敏原保持未选；已有档案才把「空数组」回显为「无」
+  form.allergies = profile.hasProfile ? toNoneList(pr.allergies) : []
   const cond = emptyConditions()
   conditionIds.value.forEach((id) => {
     const st = pr.conditions && pr.conditions[id] && pr.conditions[id].status
@@ -321,6 +439,19 @@ function fillForm() {
     allergies: [...form.allergies],
     conditions: { ...cond }
   }
+}
+
+/** 打开/进入编辑的统一入口：先清空，再拉最新档案回填，确保无档案时是空白表单 */
+async function hydrateForm() {
+  formReady.value = false
+  attemptedSave.value = false
+  resetForm()
+  await profile.load({ force: true })
+  await loadConditionCatalog()
+  // 字典加载后重新铺一遍 conditions，避免目录晚到导致疾病项缺失
+  resetForm()
+  backup.value = fillForm()
+  formReady.value = true
 }
 
 async function loadConditionCatalog() {
@@ -335,11 +466,19 @@ async function loadConditionCatalog() {
 }
 
 async function onOpen() {
-  // 必须 await：否则应用刚启动、profile.load() 未完成时，fillForm 会读空档案回填默认值，
-  // 用户点保存就把默认 26 岁/158cm/58kg 写回真实档案（BUG-048）。
-  if (!profile.profile) await profile.load()
-  await loadConditionCatalog()
-  backup.value = fillForm()
+  // 必须 await：load() 返回共享的 in-flight Promise，应用刚启动时也能真正等到结果，
+  // 避免回填时读到空档案、用户保存时把臆造值写回（BUG-048）。
+  await hydrateForm()
+}
+
+/** 查看态 / 空态进入编辑：等档案与表单就绪后再切换，避免空表单闪烁 */
+async function enterEdit() {
+  await hydrateForm()
+  mode.value = 'edit'
+}
+
+async function retryLoad() {
+  await hydrateForm()
 }
 
 function pickAvatar() {
@@ -388,6 +527,7 @@ function cropAvatar(file) {
 }
 
 function cancelEdit() {
+  attemptedSave.value = false
   const b = backup.value
   if (b) {
     Object.assign(form, {
@@ -395,20 +535,59 @@ function cancelEdit() {
       allergies: [...b.allergies],
       conditions: { ...b.conditions }
     })
+  } else {
+    resetForm()
   }
   mode.value = 'view'
 }
 
+/** 弹窗关闭后复位校验状态，下次打开不沿用上次的高亮/禁用 */
+function onClosed() {
+  attemptedSave.value = false
+  formReady.value = false
+}
+
+/** 核心字段是否非法（空值或越界）；规则与后端 ProfileUpsertRequest 保持一致 */
+function fieldInvalid(field) {
+  if (field === 'gender') return form.gender !== '男' && form.gender !== '女'
+  if (field === 'goal_code') return !GOAL_OPTIONS.some((g) => g.value === form.goal_code)
+  if (form[field] == null || form[field] === '') return true
+  const n = Number(form[field])
+  if (field === 'age') return !Number.isInteger(n) || n < 10 || n > 100
+  if (field === 'height_cm') return !Number.isFinite(n) || n < 120 || n > 220
+  if (field === 'weight_kg') return !Number.isFinite(n) || n < 30 || n > 200
+  return false
+}
+
+const missingFields = computed(() =>
+  attemptedSave.value ? CORE_FIELDS.filter(fieldInvalid) : []
+)
+const isHl = (field) => highlightFields.value.has(field) || missingFields.value.includes(field)
+
 async function save() {
+  if (!formReady.value) return
+  // 档案加载失败时编辑区可能是空表单；此时保存会把错误数据写回真实档案（BUG-048 变体）
+  if (profile.error && !profile.hasProfile) {
+    ElMessage.warning('档案尚未加载成功，请先重试加载再保存')
+    return
+  }
+  attemptedSave.value = true
+  const bad = CORE_FIELDS.filter(fieldInvalid)
+  if (bad.length) {
+    ElMessage.warning(`请先补全：${bad.map((f) => FIELD_LABELS[f]).join('、')}`)
+    return
+  }
   const payload = {
-    name: String(form.name || '').trim() || '小膳',
-    avatar: String(form.avatar || '').trim() || '🍃',
+    // 昵称/头像只是展示兜底，用户没填就存 null，不写入「小膳/🍃」
+    name: String(form.name || '').trim() || null,
+    avatar: form.avatar || null,
     gender: form.gender,
     age: Number(form.age),
     height_cm: Number(form.height_cm),
     weight_kg: Number(form.weight_kg),
     goal_code: form.goal_code,
-    activity_level: form.activity_level,
+    // 未选择活动水平时不传该键，由后端默认「久坐少动」
+    ...(form.activity_level ? { activity_level: form.activity_level } : {}),
     conditions: conditionIds.value.reduce((acc, id) => {
       acc[id] = { status: form.conditions[id] || 'unknown' }
       return acc
@@ -418,6 +597,7 @@ async function save() {
   try {
     await profile.save(payload)
     ElMessage.success('档案已保存')
+    attemptedSave.value = false
     backup.value = fillForm()
     mode.value = 'view'
   } catch (e) {
@@ -431,6 +611,24 @@ onMounted(loadConditionCatalog)
 <style scoped>
 .sk-wrap {
   padding: 8px 0;
+}
+
+.profile-empty {
+  padding: 16px 0 8px;
+  text-align: center;
+}
+
+.pe-title {
+  margin: 8px 0 6px;
+  font-weight: 600;
+  color: var(--text-main, #333);
+}
+
+.pe-sub {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: var(--text-sub, #888);
+  line-height: 1.6;
 }
 
 .pf-avatar-name {
@@ -483,6 +681,29 @@ onMounted(loadConditionCatalog)
   content: '待补 · ';
   color: #e8942c;
   font-weight: 600;
+}
+/* 缺失字段的输入框也描边提示，避免只高亮标签 */
+.pf-hl :deep(.el-input__wrapper),
+.pf-hl :deep(.el-select__wrapper),
+.pf-hl-group :deep(.el-input__wrapper),
+.pf-hl-group :deep(.el-select__wrapper) {
+  box-shadow: 0 0 0 1px #e8942c inset;
+}
+
+.field-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-sub, #999);
+}
+
+.form-error {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #fdf3e7;
+  color: #b26a12;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .cond-empty {

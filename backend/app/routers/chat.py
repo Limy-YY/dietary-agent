@@ -19,7 +19,8 @@ Agent 侧仍按 v1 草案输出 nutrition / recipe_detail / sources / medical_hi
 降级（保证前端不白屏）
 - Agent 不可达 / 超时 → 文本兜底 + done(stop)，日志 warning
 - Agent 返回非 200 或流中 error → error(2002) + done(error)
-- 档案缺失 → 本地先发 clarify，不把空档案丢给 Agent
+- 档案缺失 + 配餐类请求 → 本地先发 clarify，不把空档案丢给 Agent；
+  知识问答 / 闲聊 / 症状咨询不要求档案，先让用户感受到价值
 """
 import json
 import logging
@@ -64,6 +65,23 @@ def _looks_like_profile_input(message: str) -> bool:
     return len(_PROFILE_HINT_RE.findall(message or "")) >= 2
 
 
+# 需要档案才能完成的「配餐类」请求。只有命中这些，才在无档案时 clarify；
+# 知识问答 / 闲聊 / 症状咨询一律放行（游客也能先体验，不被建档墙拦住）。
+_PLAN_INTENT_RE = re.compile(
+    r"一日三餐|一周(?:的)?(?:食谱|方案|菜单|餐单)|三餐|早中晚|配餐|配个餐|配一份|"
+    r"今天(?:吃|该吃|想吃什么)|"
+    r"(?:生成|安排|排|配|做|来|推荐|规划|制定|换|调整|改|重做|重排)"
+    r".{0,12}(?:餐|食谱|菜单|餐单|方案)",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_plan_request(message: str) -> bool:
+    """是否是需要个性化档案的配餐请求（而非知识问答/闲聊）。"""
+    msg = (message or "").strip()
+    return bool(_PLAN_INTENT_RE.search(msg)) or _is_new_plan_request(msg)
+
+
 # Agent block type → 契约 artifact type；未列出的 v1 草案 block 一律丢弃
 _ARTIFACT_TYPE_MAP = {
     "meal_card": "meal_card",
@@ -77,6 +95,28 @@ _ARTIFACT_TYPE_MAP = {
 # current_plan 是瞬时态（面板实时拉 /meal-plan/current），quick_actions 是一次性动作按钮，
 # 两者回放无意义，不持久化。
 _PERSISTED_ARTIFACT_TYPES = {"meal_card", "shopping_list", "nutrition_report"}
+
+# 镜像 agent/regenerate_flow.is_new_plan_request：新一轮配餐请求不应沿用旧方案上下文。
+# 后端无权 import Agent 包，这里保留同一套判定，避免 rehydrate 把旧方案带进新一轮生成。
+_NEW_PLAN_NUM = r"[0-9]+|[一二两三四五六七八九十①②③④⑤⑥⑦⑧⑨⑩]"
+_NEW_PLAN_PLAN_RE = re.compile(
+    rf"第\s*({_NEW_PLAN_NUM})\s*(?:份|个|套)(?:方案)?|方案\s*(?:第\s*)?({_NEW_PLAN_NUM})(?:号)?"
+)
+_NEW_PLAN_DAY_RE = re.compile(rf"第\s*({_NEW_PLAN_NUM})\s*天")
+
+
+def _is_new_plan_request(message: str) -> bool:
+    """是否为一轮全新的配餐请求（镜像 agent/regenerate_flow.is_new_plan_request）。"""
+    msg = (message or "").strip()
+    asks = bool(re.search(r"安排|生成|推荐|规划|制定|配(?:一|个|份|套)", msg))
+    scope = bool(re.search(r"方案|三餐|食谱|菜单|早餐|午餐|晚餐|早晚餐|一周|七天|\d+天|\d{1,2}[月./]\d{1,2}", msg))
+    existing = bool(
+        _NEW_PLAN_PLAN_RE.search(msg)
+        or _NEW_PLAN_DAY_RE.search(msg)
+        or re.search(r"其他.+不变|只(?:改|换|重排)|替换|换掉", msg)
+    )
+    explicit_new = bool(re.search(r"新(?:的)?(?:方案|食谱|菜单)|再(?:帮我)?安排|另(?:外|一份)", msg))
+    return asks and scope and (explicit_new or not existing)
 
 
 def _sse(event: str, data: dict) -> str:
@@ -150,6 +190,57 @@ def _load_history(db: Session, conversation_id: int, limit: int = 8) -> list[dic
     return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
 
 
+def _plan_readable(db: Session, plan_id: int, user_id: str) -> bool:
+    """方案仍属于该用户且未删除，才可作为 rehydrate 提示注入。"""
+    row = db.execute(
+        text(
+            "SELECT 1 FROM app.meal_plan "
+            "WHERE meal_plan_id = :pid AND user_id = :uid AND is_deleted = false"
+        ),
+        {"pid": plan_id, "uid": user_id},
+    ).first()
+    return row is not None
+
+
+def _latest_meal_card_plan_id(db: Session, conversation_id: int) -> int | None:
+    """从本会话已落库的 assistant 快照里取最新 meal_card 的 plan id。
+
+    Agent 的方案上下文是进程内内存态（6h TTL / 512 条上限），重启或淘汰后，
+    打字式续接、报告、解释这类不带卡片 id 的请求会找不到方案。把最新餐卡的
+    meal_plan_id 注入 context，Agent 的 `_context_plan` 会据此从后端重建上下文。
+    """
+    rows = db.execute(
+        text(
+            "SELECT structured_output FROM app.message "
+            "WHERE conversation_id = :cid AND role = 'assistant' "
+            "AND structured_output IS NOT NULL "
+            "ORDER BY message_id DESC LIMIT 20"
+        ),
+        {"cid": conversation_id},
+    ).mappings().all()
+    for row in rows:
+        payload = row["structured_output"]
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                continue
+        if not isinstance(payload, dict):
+            continue
+        for block in payload.get("blocks") or []:
+            if not isinstance(block, dict) or block.get("type") != "meal_card":
+                continue
+            body = block.get("payload") or {}
+            pid = body.get("meal_plan_id") or body.get("plan_id")
+            if pid in (None, "", 0):
+                continue
+            try:
+                return int(pid)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 def _profile_exists(db: Session, user_id: str) -> bool:
     row = db.execute(
         text("SELECT 1 FROM app.profile WHERE user_id = :uid"), {"uid": user_id}
@@ -203,7 +294,7 @@ def _block_to_artifact(block: dict) -> dict | None:
     return {"type": artifact_type, "payload": payload}
 
 
-def _agent_events(req: ChatRequest, conversation_id: int, token: str | None = None, history: list[dict] | None = None):
+def _agent_events(req: ChatRequest, conversation_id: int, token: str | None = None, history: list[dict] | None = None, context: dict | None = None):
     """调用 Agent 服务并产出契约事件。
 
     yield (event, data)；调用方负责补 conversation_id 与 done。
@@ -221,7 +312,7 @@ def _agent_events(req: ChatRequest, conversation_id: int, token: str | None = No
         "conversation_id": str(conversation_id),
         "token": token,
         "history": history or [],
-        "context": req.context or {},
+        "context": context if context is not None else (req.context or {}),
         "silent": bool(req.silent),
     }
     timeout = httpx.Timeout(settings.AGENT_TIMEOUT_S, connect=10.0)
@@ -310,6 +401,18 @@ def agent_chat(
         req.user_id = decode_token(token)
     conversation_id = _get_or_create_conversation(req, db)
     history = _load_history(db, conversation_id)
+    # 内存态多轮缓解：Agent 重启 / 6h TTL 淘汰后方案上下文会丢。从本会话已落库的
+    # meal_card 快照取最新方案 id 注入 context，让 Agent 走已有 _context_plan 重建。
+    # 仅对非卡片动作、非「新方案」请求注入，避免把旧方案带进新一轮生成。
+    context = dict(req.context or {})
+    if (
+        not context.get("action")
+        and not (context.get("meal_plan_id") or context.get("plan_id"))
+        and not _is_new_plan_request(req.message)
+    ):
+        carried_plan_id = _latest_meal_card_plan_id(db, conversation_id)
+        if carried_plan_id is not None and _plan_readable(db, carried_plan_id, req.user_id):
+            context["meal_plan_id"] = carried_plan_id
     # 静默动作（换一换 / 确认 / 选用候选）是 UI 按钮点击，不是真实对话轮次，不落库，
     # 避免历史里冒出「更换午餐候选 / 换好啦」这类纯动作轮次（IMP-023 遗留「落库污染」收口）。
     if not req.silent:
@@ -325,14 +428,24 @@ def agent_chat(
         sections: list = []
 
         try:
-            if not _profile_exists(db, req.user_id) and not _looks_like_profile_input(req.message):
+            # 只有「配餐类请求」才要求档案；知识问答 / 闲聊 / 症状咨询放行（契约 §2.7：
+            # 信息不足必须 clarify，但不应把不需要档案的问题也拦下）。
+            # 卡片动作（换/选/确认）由 context.action 标识，本身需要已有方案，直接放行。
+            is_card_action = bool(context.get("action")) or bool(req.silent)
+            if (
+                not is_card_action
+                and _looks_like_plan_request(req.message)
+                and not _profile_exists(db, req.user_id)
+                and not _looks_like_profile_input(req.message)
+            ):
                 # 契约 §2.7：信息不足必须 clarify 追问，不得编造档案。
                 # 例外：消息里已带身体指标/目标 → 不拦，交给 Agent 走建档（否则建档入口被堵死）。
                 yield _sse(
                     "clarify",
                     {
-                        "question": "首次使用需要先建一份轻量档案（性别、年龄、身高、体重、目标），"
-                                    "建档后我才能按你的情况配餐。要现在建档吗？",
+                        "question": "我先了解一下你的基本情况，才能真正按你配餐：性别、年龄、"
+                                    "身高、体重，以及目标（维持/减脂/增肌/控糖/改善肠胃）。"
+                                    "直接在这里告诉我也行，或点「去补录」快速填写。",
                         "missing_fields": _REQUIRED_PROFILE_FIELDS,
                     },
                 )
@@ -341,7 +454,7 @@ def agent_chat(
                 # context 指定方案 → 校验归属并回填 done.meal_plan_id。
                 # 仅卡片变更动作（换/选/确认）额外下发 current_plan；解释（explain）等只读动作
                 # 不再把 current_plan 当聊天卡下发，否则前端会渲染成「当前规划」卡、附在解释回答后面。
-                raw_plan_id = (req.context or {}).get("meal_plan_id")
+                raw_plan_id = context.get("meal_plan_id")
                 if raw_plan_id:
                     payload = _load_plan_payload(db, int(raw_plan_id), req.user_id)
                     if payload is None:
@@ -355,12 +468,12 @@ def agent_chat(
                         finish_reason = "error"
                     else:
                         meal_plan_id = payload["meal_plan_id"]
-                        if (req.context or {}).get("action") in ("swap_candidate", "choose_candidate", "confirm"):
+                        if context.get("action") in ("swap_candidate", "choose_candidate", "confirm"):
                             yield _sse("artifact", {"type": "current_plan", "payload": payload})
 
                 if finish_reason != "error":
                     try:
-                        for event, data in _agent_events(req, conversation_id, token, history):
+                        for event, data in _agent_events(req, conversation_id, token, history, context):
                             if event == "suggestions":
                                 # B1：Agent 的快捷追问，留给后端自己的 done 统一下发
                                 suggestions = _normalize_suggestions(data)

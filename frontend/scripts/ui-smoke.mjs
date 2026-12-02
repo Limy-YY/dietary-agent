@@ -62,9 +62,24 @@ async function say(text) {
 try {
   console.log(`\nUI 冒烟 · ${BASE}\n`)
 
-  /* 清 mock 状态，保证空态可复现 */
+  /* 登录：拿游客 token 并种到 localStorage，避免被路由守卫挡到 /login */
+  let authToken = 'demo-jwt-token'
+  try {
+    const r = await page.request.post(`${BASE}/api/auth/guest`, { data: {} })
+    const body = await r.json()
+    if (body?.code === 0 && body.data?.token) authToken = body.data.token
+  } catch (e) {
+    /* 后端不可达时退回演示 token */
+  }
+  await page.addInitScript((t) => {
+    try {
+      localStorage.setItem('sz_token', t)
+    } catch (e) {}
+  }, authToken)
+
+  /* 清 mock 状态，保证空态可复现（仅 mock 有该接口） */
   await page.request.post(`${BASE}/api/__reset`, {
-    headers: { Authorization: 'Bearer demo-jwt-token' }
+    headers: { Authorization: `Bearer ${authToken}` }
   })
 
   await page.goto(BASE, { waitUntil: 'domcontentloaded' })
@@ -253,6 +268,71 @@ try {
   await shot('09-profile.png')
   await page.keyboard.press('Escape')
   await page.waitForTimeout(600)
+
+  /* 6.5 空档案 → 编辑态全空 → 保存被必填校验拦下（仅 Mock 可清空档案） */
+  {
+    let isMock = false
+    try {
+      const res = await page.request.post(`${BASE}/api/__reset?profile=empty`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      })
+      const j = await res.json()
+      isMock = j?.code === 0
+    } catch (e) {
+      /* 非 Mock 后端没有 /__reset */
+    }
+    if (!isMock) {
+      ok('空档案建档回归（跳过：当前不是 Mock 后端）')
+    } else {
+      try {
+        await page.reload({ waitUntil: 'domcontentloaded' })
+        await page.waitForSelector('.icon-sidebar .tool-icon', { timeout: 10000 })
+        await page.locator('.user-profile-btn').click()
+        await page.locator('.menu-item', { hasText: '个人档案' }).click()
+        await page.waitForSelector('.profile-empty', { timeout: 8000 })
+        const emptyTitle = await page.locator('.profile-empty .pe-title').innerText()
+        if (!/还没有个人档案/.test(emptyTitle)) throw new Error(`空态文案不符：${emptyTitle}`)
+
+        await page.locator('.profile-empty button', { hasText: '现在建档' }).click()
+        // enterEdit 会先 await 档案加载再切编辑态，标题是异步变化的，必须等文本而不是等元素出现
+        await page.waitForFunction(
+          () => document.querySelector('.el-dialog__title')?.textContent?.trim() === '编辑档案',
+          null,
+          { timeout: 8000 }
+        )
+
+        const nums = page.locator('.el-dialog input[inputmode="numeric"], .el-dialog input[inputmode="decimal"]')
+        if ((await nums.count()) !== 3) throw new Error('核心数字输入框数量不符')
+        for (let i = 0; i < 3; i += 1) {
+          const v = await nums.nth(i).inputValue()
+          if (v !== '') throw new Error(`数字输入框应留空，实际为「${v}」`)
+        }
+        const align = await nums.first().evaluate((el) => getComputedStyle(el).textAlign)
+        if (!['left', 'start'].includes(align)) throw new Error(`核心输入框应左对齐，实际 ${align}`)
+        // 全角数字也应能输入并转成半角
+        await nums.first().fill('')
+        await nums.first().type('２６')
+        if ((await nums.first().inputValue()) !== '26') throw new Error('全角数字未转半角')
+        await nums.first().fill('') // 清回空值，继续验证五项必填拦截
+
+        await page.locator('.el-dialog__footer button', { hasText: '保存' }).click()
+        await page.waitForTimeout(400)
+        const hl = await page.locator('.el-dialog .pf-hl').count()
+        if (hl !== 5) throw new Error(`应有 5 个核心字段高亮，实际 ${hl}`)
+        const stillEdit = await page.locator('.el-dialog__title').innerText()
+        if (stillEdit !== '编辑档案') throw new Error('保存未被拦截，弹窗已退出编辑态')
+
+        await shot('15-profile-empty-validation.png')
+        ok('空档案 → 空白表单 → 保存被必填校验拦截', `高亮 ${hl} 项`)
+      } catch (e) {
+        fail('空档案建档回归', e)
+      }
+      // 恢复 demo 档案，避免影响后续手工演示
+      await page.request.post(`${BASE}/api/__reset`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      })
+    }
+  }
 
   /* 6. 控制台无异常 */
   if (consoleErrors.length) {

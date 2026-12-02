@@ -103,6 +103,7 @@ function generate(kind) {
 
 function missingProfileFields() {
   const p = state.profile
+  if (!p) return ['gender', 'age', 'height_cm', 'weight_kg', 'goal_code']
   const miss = []
   if (!p.gender) miss.push('gender')
   if (!p.age) miss.push('age')
@@ -345,9 +346,44 @@ async function handle(req, res, pathname, searchParams) {
     res.end(JSON.stringify(payload))
   }
 
-  /* 仅 mock：联调前清状态（不在契约内） */
+  /* 仅 mock：联调前清状态（不在契约内）。?profile=empty 清空档案以验证空态 */
   if (pathname === '/__reset' && req.method === 'POST') {
-    json(ok(resetState()))
+    json(ok(resetState(searchParams.get('profile') === 'empty' ? 'empty' : 'demo')))
+    return
+  }
+
+  /* 账号（真实账号体系的最小 mock；真实后端见 backend/app/routers/auth.py） */
+  if (pathname === '/auth/register' && req.method === 'POST') {
+    const body = await readBody(req)
+    const username = String(body.username || 'user')
+    json(ok({
+      token: `mock-token-${username}`,
+      user: { user_id: `mock-${username}`, username, nickname: body.nickname || username, is_guest: false }
+    }))
+    return
+  }
+  if (pathname === '/auth/login' && req.method === 'POST') {
+    const body = await readBody(req)
+    const username = String(body.username || 'user')
+    json(ok({
+      token: `mock-token-${username}`,
+      user: { user_id: `mock-${username}`, username, nickname: username, is_guest: false }
+    }))
+    return
+  }
+  if (pathname === '/auth/guest' && req.method === 'POST') {
+    json(ok({
+      token: 'mock-token-guest',
+      user: { user_id: 'mock-guest', username: 'guest_mock', nickname: '游客', is_guest: true }
+    }))
+    return
+  }
+  if (pathname === '/auth/me' && req.method === 'GET') {
+    json(ok({ user_id: 'mock-user', username: 'mock', nickname: '用户', is_guest: false }))
+    return
+  }
+  if (pathname === '/auth/logout' && req.method === 'POST') {
+    json(ok(null))
     return
   }
 
@@ -376,32 +412,51 @@ async function handle(req, res, pathname, searchParams) {
 
   /* 档案 */
   if (pathname === '/profile' && req.method === 'GET') {
+    const p = getProfile()
     await sleep(60)
-    json(ok(getProfile()))
+    if (p === null) {
+      // 与真实后端一致：未建档返回 404 / 1004，前端 http.js 会转成 null 走空态
+      json(fail(1004, '用户档案不存在'), 404)
+      return
+    }
+    json(ok(p))
     return
   }
   if (pathname === '/profile' && req.method === 'PUT') {
     const body = await readBody(req)
+    // 与后端 ProfileUpsertRequest 一致：五个核心字段必填
+    const REQUIRED = ['gender', 'age', 'height_cm', 'weight_kg', 'goal_code']
+    const missing = REQUIRED.filter((k) => body[k] === undefined || body[k] === null || body[k] === '')
+    if (missing.length) {
+      json(fail(1001, `缺少必填字段：${missing.join(', ')}`))
+      return
+    }
     const gender = body.gender
-    if (gender !== undefined && !['男', '女'].includes(gender)) {
+    if (!['男', '女'].includes(gender)) {
       json(fail(1001, 'gender 只能取 男/女'))
       return
     }
-    if (body.age !== undefined && !(Number(body.age) >= 10 && Number(body.age) <= 100)) {
+    if (!(Number(body.age) >= 10 && Number(body.age) <= 100)) {
       json(fail(1001, 'age 需在 10～100 岁之间'))
       return
     }
-    if (body.height_cm !== undefined && !(Number(body.height_cm) >= 120 && Number(body.height_cm) <= 220)) {
+    if (!(Number(body.height_cm) >= 120 && Number(body.height_cm) <= 220)) {
       json(fail(1001, 'height_cm 需在 120～220 cm 之间'))
       return
     }
-    if (body.weight_kg !== undefined && !(Number(body.weight_kg) >= 30 && Number(body.weight_kg) <= 200)) {
+    if (!(Number(body.weight_kg) >= 30 && Number(body.weight_kg) <= 200)) {
       json(fail(1001, 'weight_kg 需在 30～200 kg 之间'))
       return
     }
-    if (body.goal_code !== undefined && !Object.keys(GOAL_NAMES).includes(body.goal_code)) {
+    if (!Object.keys(GOAL_NAMES).includes(body.goal_code)) {
       json(fail(1001, 'goal_code 不在 goal_structure_map 值域内'))
       return
+    }
+    if (body.activity_level !== undefined && body.activity_level !== null && body.activity_level !== '') {
+      if (!['久坐少动', '轻度活动', '中度活动', '重度活动'].includes(body.activity_level)) {
+        json(fail(1001, 'activity_level 取值非法'))
+        return
+      }
     }
     if (body.conditions !== undefined) {
       const bad = CONDITION_IDS.some((id) => {
