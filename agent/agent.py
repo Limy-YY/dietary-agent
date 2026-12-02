@@ -455,6 +455,34 @@ def _profile_missing_fields(p: dict) -> list[str]:
     return missing
 
 
+_PLAN_INTENTS = {"plan_day", "plan_week", "plan_meal", "plan_custom"}
+
+
+def _pending_plan_request(history: list | None) -> tuple[str, dict] | None:
+    """建档成功后，是否有一条「已请求配餐但还没被实质回答」的用户消息可接着执行。
+
+    典型链路：用户先请求配餐 → 后端 clarify 追问建档 → 用户补 5 项指标。
+    clarify 落库的 assistant 消息内容为空，所以「最后一条用户消息之后没有实质
+    助手回复」即视为待续跑；避免用户每次改档案都把很久以前的配餐请求重放一遍。
+    """
+    hist = list(history or [])
+    last_user_idx = None
+    for i in range(len(hist) - 1, -1, -1):
+        if hist[i].get("role") == "user" and (hist[i].get("content") or "").strip():
+            last_user_idx = i
+            break
+    if last_user_idx is None:
+        return None
+    for m in hist[last_user_idx + 1:]:
+        if m.get("role") == "assistant" and (m.get("content") or "").strip():
+            return None
+    msg = str(hist[last_user_idx]["content"]).strip()
+    intent = classify(msg)
+    if intent.get("intent") in _PLAN_INTENTS:
+        return msg, intent
+    return None
+
+
 # ---------------------------------------------------------------- 方案动作
 
 # 餐次口径归一：中文全称 / 英文 / 单字 → 统一单字（早/午/晚）。
@@ -1793,7 +1821,17 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
             return {"text": "我还不太了解你的身体情况，可以告诉我性别、年龄、身高体重和目标吗？", "blocks": []}
         # 建档成功后档案已存在，快捷追问不应再推荐「现在建档」。
         st["_last_turn"]["has_profile"] = True
-        # 建档后交给 LLM 工具循环排当天方案
+        # 若上一条用户消息是尚未执行的配餐请求（被 clarify 追问打断），建档后直接接着生成，
+        # 省去用户再发一次「生成一日三餐」。
+        pending = _pending_plan_request(history)
+        if pending:
+            plan_msg, plan_intent = pending
+            _st("档案已建立，继续为你配餐")
+            return _run_plan(
+                user_id, profile, plan_msg, plan_intent["intent"],
+                plan_intent, history, on_status, st, context,
+            )
+        # 否则交给 LLM 工具循环处理当前消息
         return _agent_loop(user_id, profile, message, history, on_status,st,context)
 
     if kind == "capability":
