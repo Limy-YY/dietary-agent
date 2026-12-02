@@ -28,6 +28,8 @@ export default defineConfig(({ mode }) => {
     server: {
       host: '127.0.0.1',
       port: 5173,
+      // 允许经 cloudflared 临时隧道访问（域名每次重启会变，按后缀放行）
+      allowedHosts: ['.trycloudflare.com'],
       proxy: useMock
         ? undefined
         : {
