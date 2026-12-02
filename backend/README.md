@@ -113,7 +113,7 @@ backend/
 - 向量路：仅向量命中的条目必须有字面支持，或 `vector_similarity >= RAG_STRONG_SIM=0.68`；否则丢弃。
 - 全被拒后回落关键词兜底；兜底也为空才返回 `no_hit` + `items=[]`。
 - `diag` 带 `gate`（阈值快照）与 `rejected`（被拒条数）。`RAG_GATE_ENABLED=0` 可回滚。
-- 实测（2026-12-02）：域内 28/28 命中，域外 8/8 返回空；原 24 条 `eval_recall` recall@5 仍 100%。运行 `python tests/eval_coverage.py` 复测。
+- 实测（2026-12-02）：域内 33/33 命中（含 IMP-090 口语别名回归），域外 8/8 返回空；原 24 条 `eval_recall` recall@5 仍 100%。运行 `python tests/eval_coverage.py` 复测。
 - 注：`food_only` / `food_reference_only` 走 IMP-088 的食材名匹配，不经过上面的文档门槛。食材路已加非饮食上下文（手机/电脑/价格/购买等）与「成分/数量线索」保护：没有线索时只认整串食材名（如只打「苹果」），「苹果手机值得买吗」「苹果多少钱」不会命中食材成分。
 
 **灌库已完成**：43 条文档已全部写入 `BAAI/bge-m3` 1024 维向量（`backlog=0`，`vector_dims=1024` 全 43），`method` 已为 `hybrid_rrf`。

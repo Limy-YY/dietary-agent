@@ -52,6 +52,12 @@ IN_DOMAIN: dict[str, str] = {
     "剩菜怎么保存": "topic:food_safety_leftover",
     "咖啡会影响钙吸收吗": "nutrient:calcium:overview",
     "骨质疏松吃什么": "nutrient:calcium:overview",
+    # IMP-090 口语别名回归
+    "三高怎么吃": "topic:hypertension_diet",
+    "夜里看不清": "nutrient:vitamin_a:overview",
+    "腿抽筋吃什么": "nutrient:calcium:overview",
+    "脚气病吃什么": "nutrient:vitamin_b1:overview",
+    "晒太阳补维D": "nutrient:vitamin_d:overview",
 }
 
 OUT_OF_DOMAIN: list[str] = [
