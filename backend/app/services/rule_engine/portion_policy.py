@@ -102,8 +102,9 @@ def breakfast_shape(portions,meal_type):
         return True
     if not 1<=len(portions)<=4:
         return False
-    from .meal_templates import profile, breakfast_coherent
+    from .meal_templates import profile, breakfast_coherent, breakfast_dedupe_ok
     metas=[profile(p.facts) for p in portions]
+    facts=[p.facts for p in portions]
     # A breakfast must be recognised as breakfast food by the reviewed
     # catalogue. Full rice meals are intentionally lunch/dinner-only.
     if any(m.breakfast=='-' for m in metas):
@@ -112,14 +113,18 @@ def breakfast_shape(portions,meal_type):
     # only because its macros fit. It is not an executable default breakfast.
     if any('汤羹' in m.roles for m in metas):
         return False
+    # Drinks (豆浆/牛奶/酸奶) don't pair with a wet savoury anchor (汤面/米粉/粥):
+    # the noodle/porridge already carries the liquid, so a drink is redundant.
+    # 先于甜碗分支执行，避免 sweet 分支提前 return 短路一致性校验。
+    if not breakfast_coherent(metas):
+        return False
+    # 同餐去重：饮品 ≤ 1；同一种乳制主料 ≤ 1（与 template_for 共用同一口径）。
+    if not breakfast_dedupe_ok(facts, metas):
+        return False
     # Sweet bowls combine with milk/soy drink or fruit, not a cooked savoury
     # side. This prevents nutritionally valid but culinary incoherent拼盘.
     if any(m.staple=='sweet' for m in metas):
         return all(m.staple=='sweet' or m.breakfast in ('M','F','G') for m in metas)
-    # Drinks (豆浆/牛奶/酸奶) don't pair with a wet savoury anchor (汤面/米粉/粥):
-    # the noodle/porridge already carries the liquid, so a drink is redundant.
-    if not breakfast_coherent(metas):
-        return False
     return True
 
 

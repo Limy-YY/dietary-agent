@@ -3,13 +3,24 @@ import sys, unittest
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from app.services.rule_engine.meal_templates import (CATALOG,profile,template_for,iter_template_combos,staple_key,selection_key,retain_pool,non_staple_base_ids)
+from app.services.rule_engine.meal_templates import (CATALOG,profile,template_for,iter_template_combos,staple_key,selection_key,retain_pool,non_staple_base_ids,is_breakfast_drink,breakfast_dairy_unique)
+from app.services.rule_engine.models import DishFacts
 
 def mock(key):
     p=CATALOG['DISH-'+key]
     return SimpleNamespace(dish_id='DISH-'+key,name=p.name)
 
 def combo(*keys): return [mock(k) for k in keys]
+
+def mfact(key,ingredients=()):
+    """带主料数据的菜式事实；ingredients=[(食材名, 克数), ...]。"""
+    p=CATALOG['DISH-'+key]
+    return DishFacts(
+        dish_id='DISH-'+key,name=p.name,
+        ingredient_amounts=[list(x) for x in ingredients],
+        ingredient_roles=[[n,g,'主料'] for n,g in ingredients],
+        ingredient_names=[n for n,_ in ingredients],
+    )
 
 class TemplateTests(unittest.TestCase):
     def test_catalog(self):
@@ -36,6 +47,43 @@ class TemplateTests(unittest.TestCase):
     def test_full_rice_meals_are_not_breakfast_eligible(self):
         rows=list(iter_template_combos([mock('121'),mock('127'),mock('138')],'早'))
         self.assertFalse(any('DISH-061' in {d.dish_id for d in row} for row in rows))
+    def test_breakfast_single_drink_rule(self):
+        # 双饮品（牛奶+酸奶、豆浆+牛奶）早餐拒绝；午/加餐不受影响
+        self.assertIsNone(template_for(combo('129','130'),'早'))
+        self.assertIsNone(template_for(combo('128','129'),'早'))
+        self.assertIsNotNone(template_for(combo('122','127','129'),'早'))
+        self.assertIsNotNone(template_for(combo('129','130'),'午'))
+        self.assertIsNotNone(template_for(combo('129','130'),'加餐'))
+
+    def test_breakfast_same_dairy_main_rule(self):
+        # 酸奶燕麦片本身含酸奶：再配原味酸奶拒绝，配纯牛奶保留
+        oats=mfact('059',[('酸奶',200),('燕麦片',50)])
+        milk=mfact('129',[('牛奶',300)])
+        yogurt=mfact('130',[('酸奶',100)])
+        fruit=mfact('131',[('苹果',100)])
+        self.assertIsNone(template_for([oats,yogurt],'早'))
+        self.assertIsNotNone(template_for([oats,milk],'早'))
+        self.assertIsNotNone(template_for([oats,milk,fruit],'早'))
+        # 129+130 由 R1 拦，不是 R2 误伤
+        self.assertTrue(breakfast_dairy_unique([milk,yogurt]))
+        self.assertFalse(breakfast_dairy_unique([oats,yogurt]))
+
+    def test_dairy_tokens_fall_back_to_ingredient_names(self):
+        # 无剂量/无 role 的离线源：退回 ingredient_names 仍能识别重复酸奶
+        oats=SimpleNamespace(dish_id='DISH-059',name='酸奶燕麦片',ingredient_names=['酸奶','燕麦片'])
+        milk=SimpleNamespace(dish_id='DISH-129',name='纯牛奶',ingredient_names=['牛奶'])
+        yogurt=SimpleNamespace(dish_id='DISH-130',name='原味酸奶',ingredient_names=['酸奶'])
+        self.assertIsNone(template_for([oats,yogurt],'早'))
+        self.assertIsNotNone(template_for([oats,milk],'早'))
+
+    def test_breakfast_enumeration_applies_rules(self):
+        dishes=[mfact('059',[('酸奶',200),('燕麦片',50)]),mfact('129',[('牛奶',300)]),
+                mfact('130',[('酸奶',100)]),mfact('131',[('苹果',100)]),mock('127')]
+        ids=[{d.dish_id for d in row} for row in iter_template_combos(dishes,'早')]
+        self.assertFalse(any({'DISH-129','DISH-130'}<=x for x in ids))
+        self.assertFalse(any({'DISH-059','DISH-130'}<=x for x in ids))
+        self.assertTrue(any({'DISH-059','DISH-129'}<=x for x in ids))
+
     def test_full_catalog_enumeration(self):
         ds=[mock(f'{i:03}') for i in range(1,171)]
         for mt in ('早','午','晚'):
@@ -44,6 +92,7 @@ class TemplateTests(unittest.TestCase):
             self.assertTrue(all(template_for(c,mt) for c in rows))
             if mt=='早':
                 self.assertTrue(all(len(c)<=4 for c in rows))
+                self.assertTrue(all(sum(is_breakfast_drink(profile(d)) for d in c)<=1 for c in rows))
                 self.assertTrue(any(sum('主食' in profile(d).roles for d in c)==0 for c in rows))
                 self.assertTrue(any(sum('主食' in profile(d).roles for d in c)==1 for c in rows))
             else:

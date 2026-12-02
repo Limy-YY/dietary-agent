@@ -73,6 +73,9 @@
 | BUG-053 | 症状咨询回复末尾免责声明重复（LLM 正文 + 确定性后缀各写一遍） | Agent 叙事 | 未修 |
 | BUG-054 | 知识问答(rag_qa)回复末尾「来源」重复两次（LLM 正文 + 确定性后缀各写一遍） | Agent 叙事 | 已修（2026-12-02） |
 | BUG-059 | 快捷追问与上一轮无关：已建档用户仍被推荐「现在建档」 | Agent `_suggestions` / 前端展示 | 已修（2026-12-02） |
+| BUG-062 | 早餐同餐重复乳制品（酸奶燕麦片 + 纯牛奶 + 原味酸奶） | 规则引擎早餐组合/校验 | 已修·待部署（2026-12-02） |
+| BUG-063 | 游客登录按钮 loading 提前复位 + ChatView 首次懒加载，出现抖动/延迟进入 | 前端登录时序/路由 | 已修（2026-12-02） |
+| BUG-064 | 游客无档案时「个人档案」骨架屏常驻（未建档被当成加载中） | 前端 profile store / 档案弹窗 | 已修（2026-12-02） |
 
 ---
 
@@ -667,3 +670,49 @@
   3. 前端 `markdown.js` 新增 `citation_invalid` 规则：本轮有来源时，`n > citeMax` 的 `[n]` 直接吞掉，不再以纯文本暴露；无来源时保持原文。
 - **验证**：`_rag_material` 对铁查询输出不再含「来源编号：15」（item 3 的 `source_id=None`、`doc_id=15` 仅留在结构化字段）；`renderMarkdown("两餐之间 [15]。", {citeMax:5})` 输出 `两餐之间 。`；`renderMarkdown(..., {citeMax:0})` 保留 `[15]`；`npm run build` / `py_compile` 通过。
 - **关联**：IMP-063（引用交互化 / 可溯源）。
+
+## BUG-062 · 早餐同餐重复乳制品（酸奶燕麦片 + 纯牛奶 + 原味酸奶）
+
+- **现象**：网页验收时早餐候选出现「酸奶燕麦片 + 纯牛奶 + 原味酸奶」，同一餐里酸奶/奶类重复，餐卡按 3 道菜展示。
+- **层面**：规则引擎早餐组合与硬校验（`backend/app/services/rule_engine/meal_templates.py`、`portion_policy.py`）。
+- **根因**：
+  1. 早餐枚举的「干/甜主食 + 任意两道配菜」路径会把 `DISH-059 酸奶燕麦片`（甜味主食，主料含酸奶）与 `DISH-129 纯牛奶`、`DISH-130 原味酸奶`（均为 M 饮品）组合到一起。
+  2. `breakfast_shape` 的 `staple == 'sweet'` 分支提前 `return`，短路了后面的 `breakfast_coherent`；而 `breakfast_coherent` 本身也只拦「饮品 ↔ 湿主食」，没有「饮品 ≤ 1」。
+  3. 硬去重只有 `base_dish_id` 级（同一道菜不重复），食材重合只由 `structure_penalty` 按主料 Jaccard 扣 0.28 软分，压不过宏量匹配。
+  4. 数据事实：059 的 `dish_meta.roles=["S","D"]` 且主料含「酸奶」；129/130 的 `roles=["D"]`，主料分别为「牛奶」「酸奶」。按角色 D 全部算奶类会误伤 `059+129`，因此按**主料身份**判定。
+- **状态**：已修·待部署（2026-12-02）。
+- **修复**：
+  1. `meal_templates.py` 新增 `breakfast_single_drink`（饮品 ≤ 1）、`dairy_main_tokens` / `breakfast_dairy_unique`（同一种乳制主料 ≤ 1；优先主料权重，无剂量时退回 `ingredient_names`）、`breakfast_dedupe_ok`；`template_for` 在 `meal_type == '早'` 时调用，覆盖枚举/构建/余额调整/换一换/重新生成。
+  2. `portion_policy.breakfast_shape` 把 `breakfast_coherent` 与 `breakfast_dedupe_ok` 移到甜碗分支之前，修复短路。
+  3. 结果：拦截 `酸奶燕麦片 + 原味酸奶` 与 `纯牛奶 + 原味酸奶`；保留 `酸奶燕麦片 + 纯牛奶`（不同乳制主料）；午/晚/加餐不受影响。
+- **验证**：新增 `test_v21_meal_templates.py` / `test_v21_practical_p0.py` 回归用例；真实生成池连续 3 天早餐候选无重复乳制主料/双饮品；原问题组合 `template_for` 返回 `None`，`059+129` 仍合法。
+- **关联**：IMP-061（饮品 ↔ 湿主食互斥）。
+
+## BUG-063 · 游客登录按钮 loading 提前复位 + ChatView 首次懒加载，出现抖动/延迟进入
+
+- **现象**：点击「游客体验（免注册）」后，页面先抖两下、延迟才进入聊天页；仅在刚启动 dev 后首次出现。
+- **层面**：前端登录时序与路由懒加载（`frontend/src/views/LoginView.vue`、`frontend/src/router/index.js`）。
+- **根因**：
+  1. `enterAsGuest()` 里 `router.replace(...)` 未 `await`，`finally` 立即把 `guestLoading` 置回 false —— 路由尚未提交、登录页仍在，按钮却先退出了 loading；叠加 `ElMessage.success` 与整页切换，表现为两次视觉跳动。
+  2. `/` 的 ChatView 是 `() => import(...)` 懒加载，Vite dev 首次进入才现场编译整棵组件树，导航被推迟 → 「延迟进入」。
+- **状态**：已修（2026-12-02）。
+- **修复**：
+  1. `enterAsGuest()` 改为 `await router.replace()` 成功后再 toast；成功路径不复位 `guestLoading`（随组件卸载），仅在 `catch` 里复位。`submit()` 同步改为 `await router.replace` 后再提示，保持一致。
+  2. `LoginView` 挂载后在 DEV 下预加载 `@/views/ChatView.vue`（与路由懒加载同一模块，不会重复加载），消除首次编译等待。
+- **验证**：`npm run build` 通过；DEV 首次点击游客按钮，loading 持续到页面切走、只切换一次；连点第二次被 `guestLoading` 挡住。
+
+## BUG-064 · 游客无档案时「个人档案」骨架屏常驻（未建档被当成加载中）
+
+- **现象**：游客登录后打开「个人档案」一直显示骨架屏、加载不出来；但同一弹窗切到「编辑档案」正常。
+- **层面**：前端 `profile` store 与档案弹窗（`frontend/src/stores/profile.js`、`frontend/src/components/profile/ProfileModal.vue`）。
+- **根因**：
+  1. 游客登录只创建 `app.user_account`、不建 `app.profile`（注册用户同理，档案由首次 `PUT /api/profile` 建立），因此 `GET /api/profile` 返回 HTTP 404 + code 1004。
+  2. `http.js` 把 1004 静默转成 `null`；`ProfileModal` 查看态用 `v-if="!profile.profile"` 当加载指示器，把「无档案 / 加载失败」全部误判为「加载中」→ 骨架屏永不结束。
+  3. `hasProfile` / `loading` / `error` 从未被 UI 消费；`load()` 在 `loading` 时直接 `return profile.value`，让 BUG-048 的 `await` 等不到结果。
+  4. 编辑态用 `fillForm()` 填默认值渲染，保存时 `PUT /api/profile` upsert 建档，所以看起来「正常」。
+- **状态**：已修（2026-12-02）。
+- **修复**：
+  1. `stores/profile.js` 新增 `loaded` 三态与单一 in-flight Promise：并发调用共享同一次请求；`reset()` 清 `loaded/inflight` 并递增 `epoch`；错误不置 `loaded`。
+  2. `ProfileModal` 查看态改四态：加载中（骨架）/ 加载失败（可重试）/ 未建档（空态 + 「现在建档」）/ 有档案（原视图）；新增 `enterEdit` / `retryLoad`；footer「编辑档案」仅在有档案时显示。
+  3. `save()` 增加保护：`profile.error && !hasProfile` 时拒绝保存，避免把默认值写回真实档案（BUG-048 变体）。
+- **验证**：新游客打开档案显示空态而非骨架；点「现在建档」填写保存后 `PUT /api/profile` 200 并回显；`npm run build` 通过。

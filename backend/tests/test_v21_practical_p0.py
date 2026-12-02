@@ -39,6 +39,36 @@ class Practical(unittest.TestCase):
         p=lambda d:N(facts=d,servings=1.)
         self.assertFalse(breakfast_shape([p(rice),p(egg),p(fruit)],'早'))
         self.assertFalse(breakfast_shape([p(soup),p(fruit)],'早'))
+    def test_sweet_bowl_short_circuit_fixed(self):
+        oats=dish('DISH-059','酸奶燕麦片',[['酸奶',200],['燕麦片',50]])
+        milk=dish('DISH-129','纯牛奶',[['牛奶',300]])
+        yogurt=dish('DISH-130','原味酸奶',[['酸奶',100]])
+        fruit=dish('DISH-131','苹果',[['苹果',100]])
+        p=lambda d:N(facts=d,servings=1.)
+        self.assertFalse(breakfast_shape([p(oats),p(yogurt)],'早'))       # 同一乳制主料
+        self.assertTrue(breakfast_shape([p(oats),p(milk)],'早'))          # 不同乳制主料
+        self.assertTrue(breakfast_shape([p(oats),p(milk),p(fruit)],'早'))
+        self.assertFalse(breakfast_shape([p(oats),p(milk),p(yogurt)],'早'))  # 双饮品
+
+    def test_breakfast_double_drink_without_sweet_bowl(self):
+        milk=dish('DISH-129','纯牛奶',[['牛奶',300]])
+        yogurt=dish('DISH-130','原味酸奶',[['酸奶',100]])
+        p=lambda d:N(facts=d,servings=1.)
+        self.assertFalse(breakfast_shape([p(milk),p(yogurt)],'早'))
+
+    def test_sweet_branch_still_rejects_cooked_savory_side(self):
+        oats=dish('DISH-059','酸奶燕麦片',[['酸奶',200],['燕麦片',50]])
+        egg=dish('DISH-014','西兰花蒸蛋',[['鸡蛋',50],['西兰花',50]])
+        p=lambda d:N(facts=d,servings=1.)
+        self.assertFalse(breakfast_shape([p(oats),p(egg)],'早'))
+
+    def test_lunch_and_snack_breakfast_rules_not_applied(self):
+        milk=dish('DISH-129','纯牛奶',[['牛奶',300]])
+        yogurt=dish('DISH-130','原味酸奶',[['酸奶',100]])
+        p=lambda d:N(facts=d,servings=1.)
+        self.assertTrue(breakfast_shape([p(milk),p(yogurt)],'午'))
+        self.assertTrue(breakfast_shape([p(milk),p(yogurt)],'加餐'))
+
     def test_main_starch(self):
         d=dish('DISH-121','白米饭',[['大米',50]])
         self.assertIn(2.,serving_options(d));self.assertIn('大米100g',practical_text(d,2.))

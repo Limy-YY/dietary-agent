@@ -340,6 +340,61 @@ def breakfast_coherent(profiles) -> bool:
                 and any(is_breakfast_wet_staple(p) for p in profiles))
 
 
+# 乳制主料身份：同一 token 才视为同一种食材重复；酸奶与牛奶不算重复。
+# 数据边界：「酸牛奶」归入酸奶，避免同时命中「牛奶」。
+_BREAKFAST_DAIRY_TOKENS = (
+    ('酸奶', ('酸奶', '酸牛奶', '发酵乳', '优格', '优酪乳')),
+    ('奶酪', ('奶酪', '芝士', '乳酪')),
+    ('牛奶', ('牛奶', '鲜奶', '纯牛奶', '鲜牛奶', '全脂奶', '脱脂奶', '低脂奶')),
+)
+
+
+def dairy_main_tokens(dish) -> frozenset:
+    """返回一道菜主料中出现的乳制食材身份集合，如 {'酸奶'}。
+
+    优先 main_ingredient_weights（连库时按 dish_ingredient.role 排除调味/油/盐）；
+    无剂量/无 role 时用 ingredient_names 兜底（离线源也有该字段）。
+    两者都没有时返回空集：没有主料证据时不臆测，由调用方放行。
+    """
+    from .portion_policy import main_ingredient_weights
+
+    weights = main_ingredient_weights(dish)
+    names = set(weights) | set(getattr(dish, 'ingredient_names', None) or ())
+    tokens = set()
+    for name in names:
+        text = str(name)
+        for token, words in _BREAKFAST_DAIRY_TOKENS:
+            if any(w in text for w in words):
+                tokens.add(token)
+                break
+    return frozenset(tokens)
+
+
+def breakfast_single_drink(profiles) -> bool:
+    """早餐同餐「饮品」最多 1 份（豆浆/牛奶/酸奶）。"""
+    return sum(1 for p in profiles if is_breakfast_drink(p)) <= 1
+
+
+def breakfast_dairy_unique(dishes) -> bool:
+    """早餐同餐「同一种乳制主料」最多出现一次。
+
+    只拦跨菜的同一乳制身份（如 酸奶燕麦片 + 原味酸奶），
+    不把不同乳制食材（酸奶 + 纯牛奶）判为重复。
+    """
+    seen = set()
+    for dish in dishes:
+        tokens = dairy_main_tokens(dish)
+        if tokens & seen:
+            return False
+        seen |= tokens
+    return True
+
+
+def breakfast_dedupe_ok(dishes, profiles) -> bool:
+    """早餐同餐去重的唯一事实来源，供 template_for / breakfast_shape 共用。"""
+    return breakfast_single_drink(profiles) and breakfast_dairy_unique(dishes)
+
+
 def template_for(combo, meal_type):
     """Describe a practical combination; roles inform ranking, not eligibility.
 
@@ -349,6 +404,8 @@ def template_for(combo, meal_type):
     if not combo or len({base_dish_id(d.dish_id) for d in combo}) != len(combo): return None
     ps = [profile(d) for d in combo]
     if any('未知' in p.roles for p in ps): return None
+    # 早餐同餐去重：饮品 ≤ 1；同一种乳制主料 ≤ 1。午/晚/加餐不受影响。
+    if meal_type == '早' and not breakfast_dedupe_ok(combo, ps): return None
     # A single item is a meal only when it is itself a reviewed composite dish;
     # plain rice, one egg or one vegetable is not nutritionally complete enough.
     if len(ps) == 1 and '复合菜' not in ps[0].roles: return None
