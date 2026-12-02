@@ -579,17 +579,19 @@
   1. 指令明确要求 LLM 在正文里写免责（[agent.py:1770](github仓库/agent/agent.py#L1770)「…并注明仅供参考、不构成诊断、建议就医」），于是模型在正文末尾自己补了一句；同时检索材料（含「来源编号」）喂给了模型做溯源，模型又写了「出处…」。
   2. 流式正文结束后，代码又确定性追加 `suffix`（[agent.py:1777-1778](github仓库/agent/agent.py#L1777-L1778)）＝ `source_footer`（「### 来源 / [1] …」）＋「> 以上营养线索仅供参考、不构成医学诊断…」，[main.py:151-153](github仓库/agent/main.py#L151-L153) 把 suffix 接着 narration 直接 yield。
   → 免责声明、来源各重复一次。与 BUG-026 同分支但不同向：BUG-026 是「检索为空仍声称有文献来源」的假出处，本项是「检索有结果时来源与免责各写两遍」的重复。
-- **状态**：未修。
+- **状态**：已修（2026-12-02 验收复核）。
 - **修复建议**：让「来源 + 免责」的唯一事实来源落在确定性 suffix，正文不再写。改 [agent.py:1770](github仓库/agent/agent.py#L1770) 指令去掉「并注明仅供参考、不构成诊断、建议就医」，改为「正文不要写免责声明、也不要重复列出处/来源编号/来源，文末由系统统一附来源与免责声明」；保留 [agent.py:1777-1778](github仓库/agent/agent.py#L1777-L1778) 的 suffix 作为唯一来源页脚 + 免责。参照 `rag_qa` 分支（[agent.py:1829-1831](github仓库/agent/agent.py#L1829-L1831)）已做到「正文只标 [1][2] 引用、来源页脚代码统一附」的写法。
+- **修复（2026-12-02）**：`reverse_nutrition` 提示词已改为「正文不要输出免责声明或『来源』小节（系统会统一附加）」，suffix 只保留一次免责声明。实测「我最近容易腿抽筋，为什么」：正文无「来源」小节、免责声明仅文末一次。
 
 ## BUG-054 · 知识问答(rag_qa)回复末尾「来源」重复两次（LLM 正文 + 确定性后缀各写一遍）
 
 - **现象**：知识问答（如「铁每天吃多少合适」）回复末尾「来源」出现两次——第 6 节是 LLM 正文自己生成的来源列表（格式不统一，`/` 与 `（）` 混用，如「中国居民膳食指南（2022）/DG-2022」），第 7 节是代码确定性追加的来源页脚（格式统一 `来源（source_id）`）。同一批 5 条来源各列两遍。
 - **层面**：Agent 叙事（rag_qa 分支）。
 - **根因**：与 BUG-053 同源。`rag_qa` 分支返回 `{narration, suffix: source_footer}`（[agent.py:1837](github仓库/agent/agent.py#L1837)），`source_footer` 是 [_rag_material](github仓库/agent/agent.py#L484-L504) 确定性拼的「### 来源」列表；但喂给 LLM 的每条资料带 `来源：X / 来源编号：Y`，而提示词（[agent.py:1828-1831](github仓库/agent/agent.py#L1828-L1831)）只要求「结论后标注 [1][2] 引用」，**没禁止 LLM 再列一份来源清单** → LLM 照训练习惯在正文里又生成一份「来源」。两条渲染路径互不知情，各写一遍。
-- **状态**：未修。
+- **状态**：已修（2026-12-02 验收复核）。
 - **修复建议**：提示词加一句硬约束——「**不要在正文生成『来源 / 参考文献』小节，来源会由系统自动附在文末；你只需在结论后标注 [1][2]**」。与 BUG-053 同根（「来源 + 免责」的唯一事实来源落在确定性 suffix），可一并修。
 - **备注更正**：BUG-053 末尾「参照 rag_qa 分支已做到」的写法实为误判——rag_qa 同样存在来源重复（本 bug 即证据），两分支都需把「正文不写来源」写进提示词。
+- **修复（2026-12-02）**：`rag_qa` 提示词已加「结论后标 [n] 即可，不要自己写来源/参考文献小节」；来源改为结构化 `sources` 数组随 `done` 下发。实测「铁每天吃多少合适」：正文不再列来源，`done.sources` 返回 5 条（含 id/title/source/source_id/url/snippet）。透传链路的连带缺陷另见 BUG-057。
 
 ## BUG-055 · 空库重建链路 initdb 中断：58 步引用不存在的 37 号迁移（is_executed 缺失）+ 59 步 41 号 glob 撞车
 
@@ -607,3 +609,21 @@
 - **状态**：已修（2026-12-01）。
 - **修复**：① 新增可选配置 `EMBEDDING_PGDSN`（灌库专用 DSN，需 knowledge 写权限，通常 postgres 账号），`seed_dsn()` 优先用它、否则回落 `DATABASE_URL`；② 灌库前 `probe_write()` 预检 `has_table_privilege('knowledge.knowledge_doc','UPDATE')`，只读账号直接拦下并提示「把 EMBEDDING_PGDSN 设为 postgres/有 UPDATE 权限账号」，避免白调一轮 API 才在写库时全失败；③ 灌完自检 backlog 不归零即非零退出；④ 新增 `database/67_知识库向量验收.sql` 硬验收门（backlog=0 且 with_emb=未删除文档数，否则 RAISE）；⑤ `60_verify.sh` 建库期只提示、`REQUIRE_EMBEDDINGS=1` 时可作交付门硬断言。
 - **备注**：65 号冲刺收尾会改文档正文并主动清空 26 篇主检索文档的向量（`CASE WHEN content 变了 THEN NULL`，设计行为），故每次跑完 65 必须重灌；已写进 07/08 重建 SOP（验收前显式 `64号 --run` + `67` 验收）。
+
+## BUG-057 · 后端 chat.py 丢弃 Agent done 里的 sources/sections，结构化引用与分节到不了前端
+
+- **现象**：知识问答正文已有 `[1][2]…[15]` 引用标注，但前端拿不到来源列表，无法渲染 F5 的引用胶囊/来源卡；A12「为什么这样搭」的结构化分节同样缺失。查 SSE 原始帧，`done` 里只有 `suggestions`，没有 `sources` / `sections`。
+- **层面**：后端 `backend/app/routers/chat.py`（Agent 事件代理层）。
+- **根因**：Agent `main.py` 的 `done` 已按 A10/A12 下发 `sources` 与 `sections`，但 `_agent_events` 的 `done` 分支只 `yield "suggestions"`，其余字段被忽略；后端自建的最终 `done` 也未带这两个字段。另 `_save_message` 的 `structured_output` 只存 `blocks`，历史会话回看也会丢引用。
+- **状态**：已修（2026-12-02 验收复核）。
+- **修复**：① `_agent_events` 的 `done` 分支透传 `sources` / `sections`；② `_stream` 捕获后随后端最终 `done` 下发（`done.sources` / `done.sections`）；③ `_save_message` 将 `sources` / `sections` 一并写入 `app.message.structured_output`，历史回看可还原。实测「铁每天吃多少合适」：`done.sources` 返回 5 条，字段 `id/title/source/source_id/url/snippet` 齐全；`done.sections` 有值。
+- **关联**：Agent A10 / F5（引用交互化）、A12（结构化分节）、BUG-053 / BUG-054（来源去重后依赖结构化 sources 展示）。
+
+## BUG-058 · 61 号做法步骤迁移不兼容基线漂移：-LS 集合不同 + method_text 未归一，直接执行断言失败回滚
+
+- **现象**：对当前 222 道库执行 `database/61_做法步骤补录_v1.2r5.sql`，前置校验直接 `RAISE EXCEPTION`：`DISH-081-LS … DISH-108-LS` 不在 `core.dish`；即便跳过该步，收尾断言也会因 86 道 `method_text` 仍是「1. … 2. … 3. …」分步文本而失败。结果库里 `steps` 222 行全空，D1「完整食谱显示做法步骤」无法验收。
+- **层面**：数据库资产 `database/61_做法步骤补录_v1.2r5.sql`。
+- **根因**：① 61 的 `_dish_steps` 写死 43 个 -LS 变体（DISH-081..108 段），当前库的 43 个 -LS 是 DISH-141..168 段，两批不是同一集合；② 61 第 7 步只归一 DISH-179 的 `method_text`，没有把旧基线 86 道塞在 `method_text` 的分步文本收成做法名，而第 8 步断言要求 `method_text` 不含「。」且长度 ≤30。
+- **状态**：已修（2026-12-02 验收复核）。
+- **修复**：① 前置校验只强制「基础菜必须存在」，缺失的 -LS 改为 `NOTICE` 并按基础菜派生；② 新增第 6b 步：库内存在但脚本未覆盖的 -LS，按基础菜复制步骤并把「精盐 基础菜克数」替换为本菜克数；③ 第 7 步改为按 `source_row ->> 'method'` 全量归一 `method_text`，DISH-179 仍固定「开袋即食」。实测：222/222 有步骤、每道 2~3 条、`method_text` 长文本 0、-LS 与基础菜一致，断言通过并 `COMMIT`（步骤 204 + 派生 18 + method_text 86）。
+- **关联**：任务书 D1 / IMP-011；`database/61_做法步骤验收结果.txt` 为旧 222 基线（-LS 集合不同）的记录。
