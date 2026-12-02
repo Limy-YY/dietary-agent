@@ -2980,11 +2980,21 @@ button {
 
 .plan-actions button {
   flex: 1;
-  padding: 10px;
+  height: 32px;
+  padding: 0 12px;
   border-radius: 999px;
   font-size: 13px;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* .fix-btn 自身写死 width:100%，本行内宽度交给 flex:1 决定 */
+.plan-actions .fix-btn {
+  width: auto;
 }
 
 .plan-btn-secondary {

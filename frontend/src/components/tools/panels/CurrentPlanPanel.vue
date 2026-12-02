@@ -85,12 +85,22 @@
               <span v-if="t.status" class="pt-status" :class="statusClass(t.status)">{{ t.status }}</span>
             </div>
             <div v-if="t.headline" class="pt-row pt-headline">{{ t.headline }}</div>
-            <div v-if="t.function.length" class="pt-row"><span class="pt-label">作用</span>{{ t.function.join('；') }}</div>
-            <div v-if="deficiencyText(t)" class="pt-row"><span class="pt-label">缺乏后果</span>{{ deficiencyText(t) }}</div>
-            <div v-if="t.sources.length" class="pt-row">
-              <span class="pt-label">富含来源</span>
-              <span v-for="(s, si) in t.sources" :key="si" class="pt-chip">{{ s }}</span>
-            </div>
+            <dl v-if="hasStructured(t)" class="pt-fields">
+              <div v-if="t.function.length" class="pt-field">
+                <dt class="pt-label">作用</dt>
+                <dd class="pt-value">{{ t.function.join('；') }}</dd>
+              </div>
+              <div v-if="deficiencyText(t)" class="pt-field">
+                <dt class="pt-label">缺乏后果</dt>
+                <dd class="pt-value">{{ deficiencyText(t) }}</dd>
+              </div>
+              <div v-if="t.sources.length" class="pt-field">
+                <dt class="pt-label">富含来源</dt>
+                <dd class="pt-value">
+                  <span v-for="(s, si) in t.sources" :key="si" class="pt-chip">{{ s }}</span>
+                </dd>
+              </div>
+            </dl>
             <div v-if="!hasStructured(t) && t.text" class="pt-row pt-text">{{ t.text }}</div>
             <div v-if="t.source" class="pt-source">（{{ t.source }}）</div>
           </li>
@@ -484,15 +494,33 @@ watch(() => panel.focusPlanId, () => load())
   margin-top: 2px;
 }
 
+/* 作用 / 缺乏后果 / 富含来源：真正的两列结构，正文换行后仍对齐到第二列 */
+.pt-fields {
+  margin-top: 2px;
+}
+
+.pt-field {
+  display: grid;
+  grid-template-columns: 60px 1fr;
+  column-gap: 8px;
+  align-items: start;
+}
+
+.pt-field + .pt-field {
+  margin-top: 2px;
+}
+
 .pt-headline {
   color: var(--text-main, #333);
 }
 
 .pt-label {
-  display: inline-block;
-  min-width: 44px;
-  margin-right: 6px;
   color: var(--text-sub, #9a9a9a);
+  white-space: nowrap;
+}
+
+.pt-value {
+  color: inherit;
 }
 
 .pt-chip {

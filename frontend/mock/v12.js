@@ -155,7 +155,7 @@ export function planToCurrentPlan(card) {
     nutrition_tips: [
       {
         title: '钙',
-        headline: '方案日均约 456mg，18 岁以上 RNI 800mg，低于参考量',
+        headline: '方案日均约 456mg，18 岁以上 RNI 800mg',
         status: '低于参考量',
         coverage_pct: 57.5,
         function: ['维持骨骼和牙齿健康', '参与肌肉收缩与神经传导'],
@@ -166,7 +166,7 @@ export function planToCurrentPlan(card) {
       },
       {
         title: '维生素B2',
-        headline: '方案日均约 0.9mg，18 岁以上 RNI 1.2mg，接近参考量',
+        headline: '方案日均约 0.9mg，18 岁以上 RNI 1.2mg',
         status: '接近参考量',
         coverage_pct: 75,
         function: ['参与能量代谢', '维持皮肤与黏膜健康'],

@@ -618,6 +618,24 @@ def _normalize_tips_for_ui(raw) -> list[dict]:
         item = dict(tip)
         if not str(item.get("title") or "").strip():
             item["title"] = str(item.get("name_zh") or item.get("name") or "").strip()
+        # 存量 headline 由旧版生成逻辑拼了「名称：…，状态」，与前端标题/状态胶囊重复；
+        # 读取时剥掉前缀与状态，避免要求旧方案重新生成。
+        headline = str(item.get("headline") or "").strip()
+        if headline:
+            title = str(item.get("title") or "").strip()
+            status = str(item.get("status") or "").strip()
+            for sep in ("：", ":"):
+                prefix = f"{title}{sep}"
+                if title and headline.startswith(prefix):
+                    headline = headline[len(prefix):].lstrip()
+                    break
+            if status:
+                for sep in ("，", ",", "；", ";"):
+                    needle = f"{sep}{status}"
+                    if needle in headline:
+                        headline = headline.replace(needle, "", 1)
+                        break
+            item["headline"] = headline.strip()
         if not str(item.get("text") or "").strip():
             base = str(item.get("headline") or "").strip()
             if base and item["title"] and base.startswith(item["title"]):
@@ -761,18 +779,23 @@ def _build_nutrition_tips(db: Session, plan: MealPlan) -> list[dict]:
         tip.pop("coverage", None)
         status = _tip_status(tip["coverage_pct"] / 100, scope_ratio)
         tip["status"] = status
-        body = (
+        metrics = (
             f"方案日均约 {tip['daily_amount']}{tip['unit']}，"
-            f"{age_group} 岁 {tip['reference_type']} {tip['reference_value']}{tip['unit']}，{status}"
+            f"{age_group} 岁 {tip['reference_type']} {tip['reference_value']}{tip['unit']}"
         )
+        extras: list[str] = []
         if tip["missing_slots"]:
-            body += f"；{tip['missing_slots']} 个餐次缺估算，未按 0 计"
+            extras.append(f"{tip['missing_slots']} 个餐次缺估算，未按 0 计")
         if scope_ratio < 0.8:
-            body += (
-                f"；本方案餐次目标热量约占全天 {round(scope_ratio * 100)}%，"
+            extras.append(
+                f"本方案餐次目标热量约占全天 {round(scope_ratio * 100)}%，"
                 "日均不代表全天摄入，缺口需其余餐次补足"
             )
-        tip["headline"] = f"{tip['name_zh']}：{body}"
+        # 面板摘要只留数值：名称由卡片标题表达、状态由胶囊表达，避免同一信息重复三次
+        tip["headline"] = "；".join([metrics, *extras]) if extras else metrics
+        body = metrics + f"，{status}"
+        if extras:
+            body += "；" + "；".join(extras)
         # 前端契约（主线 F9 的 normalizeNutritionTips 只读 title/text/source）：三要素拼进 text，结构化字段照旧保留
         prose = _tip_prose(tip)
         if prose and tip.get("source_url"):

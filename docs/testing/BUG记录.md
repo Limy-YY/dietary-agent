@@ -772,3 +772,51 @@
 - **状态**：已修（2026-12-02）。
 - **修复**：`stores/profile.js` 新增唯一 `displayName` computed（档案昵称 → 账号昵称 → 用户名 → 小膳），弹窗 hero 与左下角用户区统一读取该值，删除各自重复的兜底链。
 - **验证**：游客未填昵称时两处均显示「游客」；填写档案昵称后两处同步更新；`npm run build` 通过。
+
+## BUG-069 · 建档输入非法字符无任何提示；自定义过敏原写进数据却不显示
+
+- **现象**：
+  1. 年龄/身高/体重输入字母、符号时被静默删除，框里没反应也没说明；昵称到 10 字静默截断，无字数计数；过敏原自定义项空白/重复/超长静默丢弃。
+  2. 范围错误（如年龄 300）保存时统一提示「请先补全」，把「填错」说成「没填」。
+  3. 自定义过敏原添加成功后数据已写入，但胶囊列表只渲染预设 `options`，自定义项不显示，用户以为没添加成功。
+  4. 输入框有错误时点「保存/取消」，失焦校验先插入错误文案把按钮顶走，本次点击可能丢失。
+- **层面**：前端档案弹窗（`frontend/src/components/profile/ProfileModal.vue`、`frontend/src/components/profile/PillGroup.vue`）。
+- **根因**：
+  1. `sanitizeNumber` 只做过滤、不返回「是否过滤过」；`maxlength` 与 `PillGroup.confirmCustom` 均为静默丢弃。
+  2. `fieldInvalid` 同时表达空值与越界，保存时无法区分两类错误。
+  3. `PillGroup` 模板 `v-for="opt in options"` 只遍历预设项，自定义项只存在于 `modelValue`。
+  4. 字段错误文案在 `el-form-item` 内动态插入，改变表单高度；点击 footer 按钮时 blur 先触发，按钮在 mousedown 与 mouseup 之间位移。
+- **状态**：已修（2026-12-02）。
+- **修复**：
+  1. `sanitizeNumber` 返回 `{ value, rejected }`；数字框输入时即时过滤并显示「年龄只能输入整数」/「只能输入数字（最多一位小数）」，合法后自动清除；身高/体重限制最多 1 位小数（年龄仅整数），失焦时去掉尾部孤立的「.」。
+  2. 新增 `fieldEmpty` / `fieldIssue` / `fieldErrorText` 单一规则源；失焦时校验范围（年龄 10–100 整数、身高 120–220、体重 30–200），保存时区分「请先补全」与「请检查」。
+  3. 昵称增加 `show-word-limit` 字数计数；过敏原自定义项增加 12 字/10 项上限与重复/预设项提示，并修复自定义胶囊不渲染（`pillOptions = 预设 + 自定义`）。
+  4. 自定义过敏原输入框占位缩短为「输入名称」（原「回车确认（最多 12 字）」在 104px 内被截断）；输入框与 `0/12` 计数器包成 `.pill-input-group` 不换行组，避免计数器单独折到下一行左侧。
+  5. 自定义过敏原输入框加原生 `maxlength=12` 硬上限（兼容中文输入法），到上限计数器变琥珀色；确认时的超长校验仅作粘贴/程序化输入的兜底。
+  4. footer 按钮加 `@mousedown.prevent`，避免失焦校验插入文案把按钮顶走导致点击丢失。
+  5. 错误块加 `role="alert"`、输入框加 `aria-invalid`/`aria-describedby`。
+- **验证**：`npm run build` 通过；mock 17 项 e2e 全过；浏览器脚本验证：字母输入被过滤且提示、300 失焦提示范围、修正后清除、昵称 10/10 计数、过敏原重复/超长/成功添加、保存同时出现「请先补全」与「请检查：年龄」、清空后 5 项高亮。
+
+## BUG-070 · 当前规划面板底部「看完整食谱」与「确认方案」高度不一致
+
+- **现象**：当前规划面板「食谱概览」下方两个并排按钮，左侧「看完整食谱」明显高于右侧「确认方案」，顶部基本齐、底边不齐。
+- **层面**：前端全局样式（`frontend/src/styles/base.css` 的 `.plan-actions button` 与 `.fix-btn`）。
+- **根因**：两个按钮高度来源不同——`.plan-actions button` 只给 `padding: 10px`、无 `height`，左按钮靠「13px 行高 + 上下 padding + 边框」撑到约 37.6px；右按钮 `.fix-btn` 写死 `height: 32px`。`.plan-actions` 默认 `align-items: stretch`，左侧被拉高至内容高度，右侧因显式高度保持 32px 并对齐交叉轴起点，于是底边相差约 5.6px。另：`ui-spec.md:157` 原设计左侧为 13px 灰色文字链，实现漂移为等宽描边按钮，也是两套盒模型的来源。
+- **状态**：已修（2026-12-02）。
+- **修复**：`.plan-actions button` 统一改为 `height: 32px; padding: 0 12px; line-height: 1; display: inline-flex; align-items: center; justify-content: center`；加 `.plan-actions .fix-btn { width: auto }` 收敛 `.fix-btn` 自身的 `width: 100%`。改动只作用于 `.plan-actions` 作用域，不影响对话餐卡/食材卡中的 `.fix-btn`。
+- **验证**：在 5173 真实页面注入同结构按钮实测：两按钮高度均 32px，底边差 0。
+
+## BUG-071 · 营养提示名称/状态重复、三要素伪表格未对齐
+
+- **现象**：
+  1. 「维生素C」与「低于参考量」在卡片头和摘要句里各出现一次。
+  2. 「作用 / 缺乏后果 / 富含来源」用行内标签模拟两列，标签列宽不一致，正文换行后回到容器最左，和上一行正文不对齐；来源 chip 换行同样不齐。
+- **层面**：后端营养提示生成/读取（`backend/app/routers/mealplan.py`）+ 前端面板（`frontend/src/components/tools/panels/CurrentPlanPanel.vue`）。
+- **根因**：
+  1. `_build_nutrition_tips` 生成 `headline = "{name_zh}：{body}"`，body 末尾又拼了 `status`；前端模板同时渲染 `title`、`status` 胶囊和 `headline`，同一信息表达三次。存量方案已按旧格式落库。
+  2. 三要素只是普通 `div`，`.pt-label` 为 `inline-block; min-width: 44px`，而「缺乏后果」4 个 12px 汉字实际约 48px，标签列 44/48px 不统一；正文不是独立列，换行后不缩进。
+- **状态**：已修（2026-12-02）。
+- **修复**：
+  1. `_build_nutrition_tips` 的 headline 只保留数值摘要，不再拼名称与状态；`_normalize_tips_for_ui` 读取时剥离存量 headline 的「名称：」前缀与「，状态」后缀，旧方案免重新生成。
+  2. 前端三要素改为 `<dl>/<dt>/<dd>` + `display: grid; grid-template-columns: 60px 1fr`，正文与来源 chip 都放进右列，换行自动对齐；mock 数据的 headline 同步为新格式。
+- **验证**：`py_compile` 通过；`npm run build` 通过；mock 模式真实渲染当前规划面板，实测 headline 为「方案日均约 456mg，18 岁以上 RNI 800mg」，三行字段 grid 列为 `60px / 208px`，长文本与 chip 换行均对齐到右列；后端单测三种输入（旧格式、部分覆盖、新格式）清洗结果正确。
