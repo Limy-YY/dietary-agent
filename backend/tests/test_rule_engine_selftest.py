@@ -117,7 +117,7 @@ def sample_dishes() -> list[DishFacts]:
         # 菜（蔬菜）
         dish("DISH-S5", "清炒西兰花", "蔬菜类", 90, 5.0, 5.0, 8.0, 150, 5, 1, micro_veg,
              ingredients=["西兰花", "橄榄油", "精盐"], method="快炒"),
-        # 硬排除样本：猪肉（清真忌口）
+        # 宗教忌口已下线（IMP-074）：DISH-S6（猪排骨）不再是硬排除样本，仅作普通蛋白菜
         dish("DISH-S6", "冬瓜排骨汤", "汤羹", 120, 10.0, 8.0, 3.0, 350, 2, 1, micro_meat,
              ingredients=["猪排骨", "冬瓜", "精盐"], method="炖"),
         # 硬排除样本：花生过敏
@@ -198,11 +198,12 @@ def main() -> int:
     targets = compute_targets(profile, GOAL_ROW, MICRO_REFS, request)
     bmr = 10 * 55 + 6.25 * 160 - 5 * 20 - 161
     check("A1 BMR = 1289", abs(targets.bmr - bmr) < 0.01, f"{targets.bmr:.2f}")
-    check("A2 总能量 = BMR×1.375", abs(targets.energy_kcal - bmr * 1.375) < 0.01, f"{targets.energy_kcal:.1f}")
+    # IMP-073：能量 = BMR×PAL；本 profile 未填活动水平，走缺省「久坐少动」= 1.2
+    check("A2 总能量 = BMR×1.2（缺省久坐少动）", abs(targets.energy_kcal - bmr * 1.2) < 0.01, f"{targets.energy_kcal:.1f}")
     breakfast = targets.meal_targets["早"]
     check(
         "A3 早餐能量 = 30%",
-        abs(breakfast.kcal - bmr * 1.375 * 0.30) < 0.01,
+        abs(breakfast.kcal - bmr * 1.2 * 0.30) < 0.01,
         f"{breakfast.kcal:.1f}kcal",
     )
     check(

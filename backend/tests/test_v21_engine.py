@@ -41,7 +41,9 @@ class EngineTests(unittest.TestCase):
             c = selected(s)
             self.assertIsNotNone(c)
             self.assertFalse(hard_budget_failures(s.target, c.portions))
-            self.assertFalse(set(c.dish_ids) & {"DISH-S6", "DISH-S7"})
+            # IMP-074 已下线宗教忌口：DISH-S6（猪排骨）不再硬排除；
+            # 本 profile 只有花生过敏，DISH-S7（花生拌菠菜）仍必须排除。
+            self.assertNotIn("DISH-S7", c.dish_ids)
             self.assertEqual(len(c.dish_ids), len(set(c.dish_ids)))
             self.assertGreater(repetition_cost(c,[c]), repetition_cost(c, []))
         print("DIVERSITY", result.diagnostics["diversity"])
