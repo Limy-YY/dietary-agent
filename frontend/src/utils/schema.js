@@ -109,7 +109,7 @@ export function normalizeNutritionTips(list) {
     .filter(Boolean)
 }
 
-/** F5（IMP-063）：结构化引用归一化为 {id,title,source,url,snippet,domain}，供对话气泡胶囊 / 悬浮卡 / 来源卡使用 */
+/** F5（IMP-063）：结构化引用归一化为 {id,title,source,source_id,url,snippet,domain}，供正文上标 / 悬浮气泡 / 来源卡使用 */
 export function normalizeSources(list) {
   return arr(list)
     .map((s, i) => {
@@ -119,6 +119,8 @@ export function normalizeSources(list) {
         id: str(pick(s, 'id', 'source_id', 'doc_id'), String(i + 1)),
         title: str(pick(s, 'title'), ''),
         source: str(pick(s, 'source', 'publisher'), ''),
+        // 文号（DG-2022 / DRIs 2023 / NHC-CKD-2023）：无 URL 时用作来源的可信标识
+        source_id: str(pick(s, 'source_id'), ''),
         url,
         snippet: str(pick(s, 'snippet', 'content', 'summary'), ''),
         domain: str(pick(s, 'domain'), '') || domainOfUrl(url)

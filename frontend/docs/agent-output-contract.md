@@ -29,6 +29,8 @@
 | `done` | `{"conversation_id":"…","meal_plan_id":101,"finish_reason":"stop"}` | 记录会话与方案 id，刷新右侧面板，结束当前流 |
 
 > `done` 可带 `suggestions: string[]`（快捷追问，可选）。前端把每条渲染成气泡下方可点的追问 chip（IMP-027）；后端/Agent 未透传时前端不展示，属兼容字段。
+>
+> `done` 还可带 `sources: object[]`（结构化引用，可选）与 `sections: object[]`（结构化分节，可选）。`sources` 条目形如 `{id,title,source,source_id,url,snippet}`：前端把正文 `[n]` 渲染成上标数字，hover/focus/触屏点击弹出气泡（标题+摘要+机构/文号+原文链接）；文末「参考来源 · N」默认折叠，只列正文实际引用的条目并保留原编号（IMP-063）。`source_id` 是无 URL 来源的文号（如 `DG-2022` / `DRIs 2023`），前端用它替代死链展示。
 
 约束：
 

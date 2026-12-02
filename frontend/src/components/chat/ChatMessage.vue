@@ -1,5 +1,5 @@
 <template>
-  <div class="msg" :class="message.role">
+  <div ref="rootRef" class="msg" :class="message.role">
     <template v-if="message.role === 'user'">
       <div class="bubble">{{ message.text }}</div>
     </template>
@@ -18,34 +18,85 @@
           💭 {{ thinkingRecord }}
         </div>
         <div v-if="message.text" class="bubble md-bubble">
-          <div class="md" v-html="bodyHtml" @click="onBubbleClick"></div>
+          <div
+            class="md"
+            v-html="bodyHtml"
+            @pointerover="onPointerOver"
+            @pointerout="onPointerOut"
+            @focusin="onFocusIn"
+            @focusout="onFocusOut"
+            @click="onBubbleClick"
+            @keydown="onBubbleKeydown"
+          ></div>
           <span v-if="message.status === 'streaming'" class="caret"></span>
         </div>
         <div v-else-if="message.status === 'streaming' && !message.thinking" class="typing"><i></i><i></i><i></i></div>
 
-        <!-- F5（IMP-063）：文末结构化来源卡片流 -->
-        <div v-if="message.sources && message.sources.length" class="cite-sources">
-          <div class="cite-sources-title">参考来源</div>
-          <div
-            v-for="(s, i) in message.sources"
-            :id="`cite-card-${s.id}`"
-            :key="s.id || i"
-            class="cite-card"
+        <!-- F5（IMP-063）：文末参考来源，默认折叠成一行；点正文上标时自动展开并定位 -->
+        <div v-if="sourceList.length" class="cite-sources">
+          <button
+            type="button"
+            class="cite-sources-toggle"
+            :aria-expanded="expanded"
+            @click="toggleSources"
           >
-            <div class="cite-card-head">
-              <span class="cite-card-index">{{ i + 1 }}</span>
-              <a
-                v-if="s.url"
-                :href="s.url"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="cite-card-title"
-              >{{ s.title || s.source || s.url }}</a>
-              <span v-else class="cite-card-title">{{ s.title || s.source || '来源' }}</span>
-              <span v-if="s.domain" class="cite-card-domain">{{ s.domain }}</span>
+            <span class="cite-sources-label">参考来源</span>
+            <span class="cite-sources-count">{{ visibleSources.length }}</span>
+            <svg
+              class="cite-sources-chevron"
+              :class="{ 'is-open': expanded }"
+              viewBox="0 0 16 16"
+              width="12"
+              height="12"
+              aria-hidden="true"
+            >
+              <path
+                d="M4 6l4 4 4-4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+
+          <transition name="cite-fade">
+            <div v-if="expanded" class="cite-source-list">
+              <div
+                v-for="row in visibleSources"
+                :key="row.source.id || row.n"
+                class="cite-card"
+                :class="{ 'cite-card-flash': flashId === String(row.source.id ?? row.n) }"
+                :data-cite-card="String(row.source.id ?? row.n)"
+              >
+                <span class="cite-card-index">{{ row.n }}</span>
+                <div class="cite-card-body">
+                  <a
+                    v-if="row.source.url"
+                    :href="row.source.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="cite-card-title"
+                  >{{ displayTitle(row.source) }}</a>
+                  <span v-else class="cite-card-title">{{ displayTitle(row.source) }}</span>
+                  <div
+                    v-if="displayOrigin(row.source)"
+                    class="cite-card-origin"
+                    :title="displayOrigin(row.source)"
+                  >{{ displayOrigin(row.source) }}</div>
+                </div>
+                <a
+                  v-if="row.source.url"
+                  :href="row.source.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="cite-card-open"
+                  aria-label="打开原文"
+                >↗</a>
+              </div>
             </div>
-            <div v-if="s.snippet" class="cite-card-snippet">{{ s.snippet }}</div>
-          </div>
+          </transition>
         </div>
       </template>
 
@@ -74,11 +125,41 @@
         <button @click="$emit('retry', message.id)">重试</button>
       </div>
     </template>
+
+    <!-- F5：正文引用共享气泡层。Teleport 到 body，避免被气泡 / 滚动容器裁切 -->
+    <Teleport to="body">
+      <div
+        v-if="popover.open && popover.source"
+        class="cite-popover"
+        :style="popover.style"
+        role="tooltip"
+        @pointerenter="cancelHide"
+        @pointerleave="scheduleHide"
+      >
+        <div class="cite-popover-head">
+          <span class="cite-popover-badge">{{ badgeOf(popover.source) }}</span>
+          <span v-if="popover.source.domain" class="cite-popover-domain">{{ popover.source.domain }}</span>
+        </div>
+        <div class="cite-popover-title">{{ displayTitle(popover.source) }}</div>
+        <div v-if="popover.source.snippet" class="cite-popover-snippet">{{ popover.source.snippet }}</div>
+        <div class="cite-popover-foot">
+          <span class="cite-popover-origin" :title="displayOrigin(popover.source)">{{ displayOrigin(popover.source) }}</span>
+          <a
+            v-if="popover.source.url"
+            :href="popover.source.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="cite-popover-link"
+          >打开原文 ↗</a>
+          <span v-else class="cite-popover-nolink">文内资料</span>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import RendererHost from '@/components/renderer/RendererHost.vue'
 import ClarifyBlock from './ClarifyBlock.vue'
 import { renderMarkdown } from '@/utils/markdown.js'
@@ -86,14 +167,39 @@ import { renderMarkdown } from '@/utils/markdown.js'
 const props = defineProps({ message: { type: Object, required: true } })
 defineEmits(['phrase', 'retry'])
 
-/** F5：HTML 注入前转义，悬浮卡文案一律来自后端结构化引用，不直接拼原始字符串 */
-function escapeHtml(v) {
-  return String(v ?? '').replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]))
-}
+const rootRef = ref(null)
+const expanded = ref(false)
+const flashId = ref('')
+const popover = reactive({ open: false, n: null, source: null, style: {} })
 
-const sourceList = computed(() => props.message.sources || [])
+let activeChip = null
+let showTimer = 0
+let hideTimer = 0
+let flashTimer = 0
+
+const sourceList = computed(() =>
+  (props.message.sources || []).filter((s) => s && typeof s === 'object')
+)
+
+/** 正文实际引用到的编号集合；用于文末只列「相应」来源，避免把未用上的检索结果也当参考文献 */
+const citedNumbers = computed(() => {
+  const set = new Set()
+  // 与 markdown 规则保持一致：[n](url) 是链接，不算正文引用
+  const re = /\[(\d+)\](?!\()/g
+  let m
+  while ((m = re.exec(String(props.message.text || '')))) {
+    const n = Number(m[1])
+    if (n >= 1 && n <= sourceList.value.length) set.add(n)
+  }
+  return set
+})
+
+/** 文末来源行：保留原始编号（正文 [4] 就对应 4），只过滤掉正文未引用的条目 */
+const visibleSources = computed(() => {
+  const rows = sourceList.value.map((source, i) => ({ source, n: i + 1 }))
+  if (!citedNumbers.value.size) return rows
+  return rows.filter((row) => citedNumbers.value.has(row.n))
+})
 
 /** 按正文编号 n 找对应引用：先按下标（第 n 条），再按 id 兜底 */
 function sourceFor(n) {
@@ -101,36 +207,201 @@ function sourceFor(n) {
   return list[Number(n) - 1] || list.find((s) => String(s.id) === String(n)) || null
 }
 
-/** 悬浮卡内嵌在胶囊里（v-html 内无法挂 Vue 状态），字段先转义再拼 */
-function tipHtml(src) {
-  const title = escapeHtml(src.title || src.source || '参考来源')
-  const snippet = src.snippet ? `<span class="cite-tip-snippet">${escapeHtml(src.snippet)}</span>` : ''
-  const domain = src.domain ? `<span class="cite-tip-domain">${escapeHtml(src.domain)}</span>` : ''
-  return `<span class="cite-tip-title">${title}</span>${snippet}${domain}`
+function displayTitle(s) {
+  return s?.title || s?.source || s?.url || '来源'
 }
 
-/** F5：正文 [n] 命中结构化引用时替换为可点胶囊；未命中保持纯文本，不臆造来源 */
-const bodyHtml = computed(() => {
-  const html = renderMarkdown(props.message.text)
-  if (!sourceList.value.length) return html
-  return html.replace(/\[(\d+)\]/g, (m, n) => {
-    const src = sourceFor(n)
-    if (!src) return m
-    return `<button type="button" class="cite-chip" data-cite="${escapeHtml(src.id)}" aria-label="引用 ${n}">[${escapeHtml(n)}]<span class="cite-tip">${tipHtml(src)}</span></button>`
+/** 来源机构 + 域名/文号：有 URL 显示域名，无 URL 显示 DG-2022 / DRIs 2023 之类的文号 */
+function displayOrigin(s) {
+  if (!s) return ''
+  let org = s.source || ''
+  const title = s.title || ''
+  // 后端 source 常拼成「机构 · 文档标题」，标题已在主行展示，这里去掉尾部的重复段
+  const suffix = title ? ` · ${title}` : ''
+  if (suffix && org.endsWith(suffix)) org = org.slice(0, -suffix.length).trim()
+  if (org === title) org = ''
+  const meta = s.domain || s.source_id || ''
+  return [org, meta].filter(Boolean).join(' · ')
+}
+
+/** 来源类型徽章：按文号 / 机构名确定性判断，不新增后端契约字段 */
+function badgeOf(s) {
+  if (!s) return ''
+  const id = String(s.source_id || '')
+  const source = String(s.source || '')
+  const domain = String(s.domain || '')
+  if (id.startsWith('DG-') || source.includes('膳食指南')) return '膳食指南'
+  if (id.includes('DRIs') || source.includes('参考摄入量')) return '营养参考值'
+  if (id.startsWith('NHC') || source.includes('食养指南')) return '食养指南'
+  if (/NIH|WHO|世界卫生组织|美国国立/.test(source) || /(^|\.)nih\.gov$|(^|\.)who\.int$/.test(domain)) {
+    return '机构资料'
+  }
+  return '知识库'
+}
+
+/** 流式期间 sources 未到，[n] 保持纯文本；done 后按来源数量转成可交互上标 */
+const bodyHtml = computed(() =>
+  renderMarkdown(props.message.text, { citeMax: sourceList.value.length })
+)
+
+function chipFrom(ev) {
+  return ev.target?.closest?.('.cite-ref') || null
+}
+
+function isTouchDevice() {
+  return Boolean(window.matchMedia?.('(hover: none)').matches)
+}
+
+function toggleSources() {
+  expanded.value = !expanded.value
+}
+
+function positionFor(el) {
+  const rect = el.getBoundingClientRect()
+  const width = Math.min(320, window.innerWidth - 24)
+  const gap = 8
+  const placeAbove = rect.top > Math.min(220, window.innerHeight * 0.55)
+  let left = rect.left + rect.width / 2 - width / 2
+  left = Math.max(12, Math.min(left, window.innerWidth - width - 12))
+
+  const style = { width: `${width}px`, left: `${left}px` }
+  if (placeAbove) {
+    style.bottom = `${Math.max(12, window.innerHeight - rect.top + gap)}px`
+    style.maxHeight = `${Math.max(96, rect.top - gap - 12)}px`
+  } else {
+    style.top = `${rect.bottom + gap}px`
+    style.maxHeight = `${Math.max(96, window.innerHeight - rect.bottom - gap - 12)}px`
+  }
+  return style
+}
+
+function showFor(chip) {
+  if (!chip?.isConnected) return
+  const n = Number(chip.dataset.cite)
+  const src = sourceFor(n)
+  if (!src) return
+  clearTimeout(hideTimer)
+  activeChip = chip
+  popover.n = n
+  popover.source = src
+  popover.style = positionFor(chip)
+  popover.open = true
+}
+
+function scheduleShow(chip) {
+  clearTimeout(showTimer)
+  showTimer = setTimeout(() => showFor(chip), 90)
+}
+
+function cancelHide() {
+  clearTimeout(hideTimer)
+}
+
+function hideNow() {
+  clearTimeout(showTimer)
+  clearTimeout(hideTimer)
+  popover.open = false
+  popover.source = null
+  activeChip = null
+}
+
+function scheduleHide() {
+  clearTimeout(hideTimer)
+  hideTimer = setTimeout(hideNow, 140)
+}
+
+function onPointerOver(ev) {
+  // 触屏没有 hover：由 click 统一打开气泡，避免 pointerout 紧跟着把气泡关掉
+  if (isTouchDevice()) return
+  const chip = chipFrom(ev)
+  if (!chip || activeChip === chip) return
+  scheduleShow(chip)
+}
+
+function onPointerOut(ev) {
+  if (isTouchDevice()) return
+  const chip = chipFrom(ev)
+  if (!chip) return
+  const to = ev.relatedTarget
+  if (to?.closest?.('.cite-ref') || to?.closest?.('.cite-popover')) return
+  clearTimeout(showTimer)
+  scheduleHide()
+}
+
+function onFocusIn(ev) {
+  const chip = chipFrom(ev)
+  if (chip) showFor(chip)
+}
+
+function onFocusOut(ev) {
+  const to = ev.relatedTarget
+  if (to?.closest?.('.cite-ref') || to?.closest?.('.cite-popover')) return
+  scheduleHide()
+}
+
+function jumpTo(n) {
+  const src = sourceFor(n)
+  if (!src) return
+  hideNow()
+  expanded.value = true
+  const key = String(src.id ?? n)
+  nextTick(() => {
+    const cards = rootRef.value?.querySelectorAll('[data-cite-card]') || []
+    const el = Array.from(cards).find((node) => node.dataset.citeCard === key)
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    flashId.value = key
+    clearTimeout(flashTimer)
+    flashTimer = setTimeout(() => {
+      flashId.value = ''
+    }, 1400)
   })
+}
+
+function onBubbleClick(ev) {
+  const chip = chipFrom(ev)
+  if (!chip) return
+  ev.preventDefault()
+  // 触屏没有 hover：点一下先看气泡；桌面端点击跳到底部来源卡
+  if (isTouchDevice()) {
+    showFor(chip)
+    return
+  }
+  jumpTo(Number(chip.dataset.cite))
+}
+
+function onBubbleKeydown(ev) {
+  const chip = chipFrom(ev)
+  if (!chip) return
+  if (ev.key === 'Enter' || ev.key === ' ') {
+    ev.preventDefault()
+    jumpTo(Number(chip.dataset.cite))
+  } else if (ev.key === 'Escape') {
+    hideNow()
+    chip.blur?.()
+  }
+}
+
+function onDocPointerDown(ev) {
+  if (!popover.open) return
+  if (ev.target?.closest?.('.cite-ref') || ev.target?.closest?.('.cite-popover')) return
+  hideNow()
+}
+
+onMounted(() => {
+  window.addEventListener('scroll', hideNow, true)
+  window.addEventListener('resize', hideNow)
+  document.addEventListener('pointerdown', onDocPointerDown, true)
 })
 
-function jumpTo(id) {
-  const el = document.getElementById(`cite-card-${id}`)
-  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-}
-
-/** v-html 胶囊点击代理：命中 data-cite 才滚动到文末来源卡 */
-function onBubbleClick(ev) {
-  const chip = ev.target.closest?.('.cite-chip')
-  if (!chip) return
-  jumpTo(chip.dataset.cite)
-}
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', hideNow, true)
+  window.removeEventListener('resize', hideNow)
+  document.removeEventListener('pointerdown', onDocPointerDown, true)
+  clearTimeout(showTimer)
+  clearTimeout(hideTimer)
+  clearTimeout(flashTimer)
+})
 
 // 思考记录：过滤掉「理解需求 / 读取档案 / 整理回复」这类元步骤，只留核心动作，折叠成一行「已X」
 const META_STEPS = ['正在理解你的需求', '正在读取档案', '正在整理回复']
@@ -246,6 +517,260 @@ const showSuggestions = computed(
 .md :deep(blockquote) { border-left: 3px solid #4a7c59; margin: 8px 0 0; padding: 2px 0 2px 10px; color: #9a9a9a; font-size: 12.5px; }
 .md :deep(a) { color: #4a7c59; }
 
+/* F5（IMP-063）：正文上标引用。v-html 注入的节点用 :deep 命中，避免 scoped 失效 */
+.md :deep(.cite-ref) {
+  display: inline-block;
+  height: 14px;
+  margin: 0 1px 0 2px;
+  padding: 0 3px;
+  border-radius: 4px;
+  color: var(--brand-hover, #3d6a4b);
+  background: transparent;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 14px;
+  vertical-align: super;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s, color 0.12s;
+}
+.md :deep(.cite-ref:hover),
+.md :deep(.cite-ref:focus-visible) {
+  color: var(--brand, #4a7c59);
+  background: var(--brand-light, #eef3ee);
+  outline: none;
+}
+
+/* 悬浮气泡：fixed + Teleport 到 body，自动上下翻转、左右夹取 */
+.cite-popover {
+  position: fixed;
+  z-index: 3000;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft, #e5e7eb);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
+  overflow-y: auto;
+  animation: cite-pop-in 0.12s ease-out;
+}
+@keyframes cite-pop-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.cite-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cite-popover-badge {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--brand-light, #eef3ee);
+  color: var(--brand-hover, #3d6a4b);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.cite-popover-domain {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--text-sub, #9a9a9a);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cite-popover-title {
+  color: var(--text-main, #1a1a1a);
+  font-size: 13.5px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+
+.cite-popover-snippet {
+  display: -webkit-box;
+  overflow: hidden;
+  color: #5f6663;
+  font-size: 12.5px;
+  line-height: 1.65;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.cite-popover-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.cite-popover-origin {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-sub, #9a9a9a);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cite-popover-link {
+  flex: none;
+  color: var(--brand-hover, #3d6a4b);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.cite-popover-link:hover { text-decoration: underline; }
+
+.cite-popover-nolink {
+  flex: none;
+  color: var(--text-sub, #9a9a9a);
+  font-size: 11px;
+}
+
+/* 文末来源：默认折叠成一行 */
+.cite-sources {
+  margin-top: 10px;
+}
+
+.cite-sources-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-soft, #e8e8e8);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--text-sub, #7a7a7a);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.cite-sources-toggle:hover {
+  border-color: var(--brand-medium, #dce8df);
+  background: #f7faf8;
+  color: var(--brand-hover, #3d6a4b);
+}
+
+.cite-sources-count {
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--brand-light, #eef3ee);
+  color: var(--brand-hover, #3d6a4b);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+.cite-sources-chevron {
+  transition: transform 0.18s ease;
+}
+.cite-sources-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.cite-source-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cite-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--border-soft, #eef0ee);
+  border-radius: 10px;
+  background: #fff;
+  transition: background 0.2s, border-color 0.2s;
+}
+.cite-card:hover {
+  border-color: var(--brand-medium, #dce8df);
+  background: #fafcfa;
+}
+
+.cite-card-flash {
+  animation: cite-card-flash 1.4s ease;
+}
+@keyframes cite-card-flash {
+  0%, 100% { background: #fff; border-color: var(--border-soft, #eef0ee); }
+  15%, 60% { background: var(--brand-light, #eef3ee); border-color: var(--brand-medium, #dce8df); }
+}
+
+.cite-card-index {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--brand-light, #eef3ee);
+  color: var(--brand-hover, #3d6a4b);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+
+.cite-card-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.cite-card-title {
+  display: block;
+  overflow: hidden;
+  color: var(--brand-hover, #3d6a4b);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+a.cite-card-title:hover { text-decoration: underline; }
+
+.cite-card-origin {
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--text-sub, #9a9a9a);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cite-card-open {
+  flex: none;
+  padding: 0 2px;
+  color: var(--text-sub, #9a9a9a);
+  font-size: 13px;
+  line-height: 18px;
+  text-decoration: none;
+}
+.cite-card-open:hover { color: var(--brand-hover, #3d6a4b); }
+
+.cite-fade-enter-active,
+.cite-fade-leave-active {
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.cite-fade-enter-from,
+.cite-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-2px);
+}
+
 /* 快捷追问 chip（IMP-027）：回复完成后气泡下方一排可点追问 */
 .suggest-row {
   display: flex;
@@ -268,134 +793,5 @@ const showSuggestions = computed(
 
 .suggest-chip:hover {
   background: var(--brand-medium, #dce8df);
-}
-
-/* F5（IMP-063）：正文引用胶囊 —— 小字号品牌色，行内不打断排版 */
-.cite-chip {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  padding: 0 5px;
-  margin: 0 1px;
-  border: 1px solid var(--brand-medium, #dce8df);
-  border-radius: 5px;
-  background: var(--brand-light, #eef3ee);
-  color: var(--brand-hover, #3d6a4b);
-  font-size: 11.5px;
-  line-height: 1.5;
-  cursor: pointer;
-  vertical-align: baseline;
-}
-
-.cite-chip:hover {
-  background: var(--brand-medium, #dce8df);
-}
-
-/* 悬浮卡：hover 胶囊时在上方展开，内容来自后端结构化引用 */
-.cite-tip {
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  z-index: 30;
-  display: none;
-  flex-direction: column;
-  gap: 4px;
-  width: 240px;
-  padding: 10px 12px;
-  background: #fff;
-  border: 1px solid var(--border-soft, #e5e7eb);
-  border-radius: 10px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
-  text-align: left;
-  white-space: normal;
-}
-
-.cite-chip:hover .cite-tip {
-  display: flex;
-}
-
-.cite-tip-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-main, #333);
-  line-height: 1.5;
-}
-
-.cite-tip-snippet {
-  font-size: 12px;
-  color: var(--text-sub, #7a7a7a);
-  line-height: 1.6;
-}
-
-.cite-tip-domain {
-  font-size: 11px;
-  color: var(--text-sub, #9a9a9a);
-}
-
-/* 文末来源卡片流 */
-.cite-sources {
-  margin-top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.cite-sources-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-sub, #7a7a7a);
-}
-
-.cite-card {
-  padding: 10px 12px;
-  background: var(--bg-soft, #fafafa);
-  border: 1px solid var(--border-soft, #eef0ee);
-  border-radius: 10px;
-}
-
-.cite-card-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.cite-card-index {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  background: var(--brand-light, #eef3ee);
-  color: var(--brand-hover, #3d6a4b);
-  font-size: 11px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.cite-card-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--brand-hover, #3d6a4b);
-  text-decoration: none;
-}
-
-.cite-card-title:hover {
-  text-decoration: underline;
-}
-
-.cite-card-domain {
-  flex: none;
-  font-size: 11px;
-  color: var(--text-sub, #9a9a9a);
-}
-
-.cite-card-snippet {
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--text-sub, #7a7a7a);
-  line-height: 1.6;
 }
 </style>

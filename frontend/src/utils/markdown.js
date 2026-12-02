@@ -100,7 +100,51 @@ function normalizeSpacing(text) {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
-export function renderMarkdown(text) {
+// F5（IMP-063）：正文引用 [n] → 上标锚点。
+// 只转换「文本 token」里的 [n]，代码块 / [n](url) 链接不误伤；命中上限由 env.citeMax 控制，
+// 超过本轮结构化来源数量时保持纯文本，不臆造可点引用。
+const CITATION_MAX_DIGITS = 3
+
+md.inline.ruler.before('link', 'citation_ref', (state, silent) => {
+  const start = state.pos
+  const src = state.src
+  if (src.charCodeAt(start) !== 0x5b /* [ */) return false
+
+  let pos = start + 1
+  let digits = ''
+  while (pos < state.posMax) {
+    const code = src.charCodeAt(pos)
+    if (code < 0x30 || code > 0x39) break
+    digits += src[pos]
+    pos += 1
+  }
+
+  if (!digits || digits.length > CITATION_MAX_DIGITS) return false
+  if (pos >= state.posMax || src.charCodeAt(pos) !== 0x5d /* ] */) return false
+
+  const n = Number(digits)
+  const max = Number(state.env?.citeMax || 0)
+  if (!n || n > max) return false
+
+  const after = pos + 1
+  // [n](url) 是 markdown 链接语法，交回 link 规则，不把链接文字当引用
+  if (after < state.posMax && src.charCodeAt(after) === 0x28 /* ( */) return false
+
+  if (!silent) {
+    const token = state.push('citation_ref', '', 0)
+    token.content = String(n)
+    token.meta = { n }
+  }
+  state.pos = after
+  return true
+})
+
+md.renderer.rules.citation_ref = (tokens, idx) => {
+  const n = tokens[idx].meta?.n ?? tokens[idx].content
+  return `<sup class="cite-ref" data-cite="${n}" tabindex="0" role="button" aria-label="引用 ${n}">${n}</sup>`
+}
+
+export function renderMarkdown(text, env = {}) {
   if (!text) return ''
-  return md.render(normalizeTables(normalizeSpacing(String(text))))
+  return md.render(normalizeTables(normalizeSpacing(String(text))), env)
 }
