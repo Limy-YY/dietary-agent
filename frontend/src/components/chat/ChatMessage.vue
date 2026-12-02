@@ -472,37 +472,51 @@ const showSuggestions = computed(
 
 /* markdown 正文样式（v-html 注入的内容不受 scoped 约束，用 :deep 命中） */
 /* white-space 必须 normal：父级 .bubble 的 pre-wrap 会把 markdown 块间换行渲染成可见空行 */
-.md { white-space: normal; font-size: 15px; line-height: 1.75; }
+.md {
+  white-space: normal;
+  font-size: 15.5px;
+  line-height: 1.8;
+  /* 中文舒适行宽约 40~45 字；880px 在 15px 下约 58 字/行，读起来太密 */
+  max-width: 44em;
+}
 /* .bubble .md 提升优先级，压过 base.css 里 .msg.ai .bubble p{margin:0} */
-.bubble .md :deep(p) { margin: 0 0 10px; }
+.bubble .md :deep(p) { margin: 0 0 14px; }
 .bubble .md :deep(p:last-child) { margin-bottom: 0; }
 
 /* 标题：深色 + 字号阶梯 + 上大下小间距（对齐主流 LLM 客户端，不用彩色标题） */
 .md :deep(h1),
 .md :deep(h2),
 .md :deep(h3),
-.md :deep(h4) { color: var(--text-main); font-weight: 700; line-height: 1.35; }
-.md :deep(h1) { font-size: 21px; margin: 22px 0 12px; }
-.md :deep(h2) { font-size: 19px; margin: 20px 0 10px; }
-.md :deep(h3) { font-size: 17px; margin: 18px 0 10px; }
-.md :deep(h4) { font-size: 15px; font-weight: 650; margin: 14px 0 8px; }
+.md :deep(h4) { color: var(--text-main); font-weight: 600; line-height: 1.35; }
+.md :deep(h1) { font-size: 22px; margin: 28px 0 14px; }
+.md :deep(h2) { font-size: 19px; margin: 26px 0 12px; }
+.md :deep(h3) { font-size: 16px; font-weight: 600; margin: 24px 0 10px; }
+.md :deep(h4) { font-size: 15px; font-weight: 600; margin: 18px 0 8px; }
 /* 首个元素贴顶，避免开头空一块 */
 .md :deep(> :first-child) { margin-top: 0; }
 
 /* 列表：项间距放大 + 圆点浅品牌色 */
 .md :deep(ul),
-.md :deep(ol) { margin: 0 0 10px; padding-left: 20px; }
-.md :deep(li) { margin: 4px 0; line-height: 1.7; }
-.md :deep(li::marker) { color: var(--brand-medium); }
+.md :deep(ol) { margin: 4px 0 14px; padding-left: 22px; }
+.md :deep(li) { margin: 6px 0; line-height: 1.75; }
+.md :deep(li::marker) { color: var(--brand); }
 
 .md :deep(strong) { font-weight: 650; }
 .md :deep(hr) { border: none; border-top: 1px solid var(--border-soft, #e5e7eb); margin: 12px 0; }
 
 /* 表格：字号与正文同级、表头浅底、行 hover */
-.md :deep(table) { border-collapse: collapse; margin: 0 0 12px; font-size: 14px; width: 100%; max-width: 100%; }
+.md :deep(table) {
+  border-collapse: collapse;
+  /* 两列表格不再各占 50% 铺满正文；内容多宽表格多宽 */
+  width: auto;
+  min-width: 280px;
+  max-width: 100%;
+  margin: 4px 0 16px;
+  font-size: 14px;
+}
 .md :deep(th),
-.md :deep(td) { border: 1px solid var(--border-soft, #e5e7eb); padding: 8px 12px; text-align: left; vertical-align: top; }
-.md :deep(th) { background: #f7faf8; font-weight: 600; color: var(--text-sub); }
+.md :deep(td) { border: 1px solid #dce8df; padding: 8px 14px; text-align: left; vertical-align: top; }
+.md :deep(th) { background: #eef3ee; font-weight: 600; color: #2f4a37; }
 .md :deep(tbody tr:hover) { background: #fafcfa; }
 
 .md :deep(code) {
@@ -514,7 +528,7 @@ const showSuggestions = computed(
 }
 .md :deep(pre) { background: #f2f4f3; padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0 0 10px; }
 .md :deep(pre code) { background: none; padding: 0; }
-.md :deep(blockquote) { border-left: 3px solid #4a7c59; margin: 8px 0 0; padding: 2px 0 2px 10px; color: #9a9a9a; font-size: 12.5px; }
+.md :deep(blockquote) { border-left: 3px solid #4a7c59; margin: 12px 0 0; padding: 4px 0 4px 12px; color: #6b6b6b; font-size: 13px; line-height: 1.7; }
 .md :deep(a) { color: #4a7c59; }
 
 /* F5（IMP-063）：正文上标引用。v-html 注入的节点用 :deep 命中，避免 scoped 失效 */
