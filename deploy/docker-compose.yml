@@ -29,6 +29,7 @@ services:
       DATABASE_URL: postgresql+psycopg://diet_backend:${DIET_BACKEND_PASSWORD:-diet_backend_dev}@db:5432/diet_agent
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-v4-flash}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
     depends_on:
       db:
         condition: service_healthy
