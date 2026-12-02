@@ -21,6 +21,7 @@ import local_edits as le
 import regenerate_flow as rf
 import conversation_state as cs
 import target_resolver as tr
+import citations
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +160,8 @@ _NARRATE_STYLE = (
     "- 语气：多用「可以 / 建议 / 更稳妥 / 如果方便」，"
     "少用「别 / 就行 / 不用 / 没必要 / 必须 / 是对的」。\n"
     "- 结尾把决定权交给用户：一句话问「想先调哪一餐」或「看看合不合适」，不要替用户排定改法。\n"
+    "- 不要在正文里写「小知识」或额外科普：小知识由系统在正文结束后单独补充；"
+    "你只负责交付结果 + 邀请反馈。\n"
     "- 例外：过敏、疾病禁忌、未满足的硬约束等安全信息必须如实、简短地说，不为了体面隐瞒。\n"
     "\n示例（仅模仿结构与口吻，数值/菜名必须取自本轮结果）：\n"
     "较好：「这周的 21 餐排好了，按减脂的结构搭的。你先看看口味和份量合不合适，想换哪一餐告诉我就行。」"
@@ -565,34 +568,96 @@ def _source_footer() -> str:
     return f"\n\n> 📚 数值口径来源：{names}"
 
 
-def _rag_material(items: list[dict], *, limit: int = 5) -> tuple[str, list[dict]]:
-    """为真实检索结果分配引用编号：material 给 LLM 用，sources 结构化透传前端（A10）。"""
+def _rag_material(
+    items: list[dict], *, limit: int = 5, query: str = ""
+) -> tuple[str, list[dict], dict]:
+    """把检索结果拆成「给 LLM 的材料 / 给前端的 sources / Agent 内部 docs」。
+
+    sources 永不包含全文：snippet 仍是旧 content[:120]（向后兼容），
+    fallback_quote 是 query 相关段；docs 只留在 Agent 内部，供正文流结束后做 per-citation 匹配。
+    """
     records: list[str] = []
     sources: list[dict] = []
+    docs: dict[str, dict] = {}
+    ref_keys = (
+        "nutrient_id", "name_zh", "unit", "age_group", "sex",
+        "reference_type", "value", "ul", "headline",
+    )
+
     for index, item in enumerate((items or [])[:limit], 1):
         title = str(item.get("title") or item.get("source") or f"资料 {index}").strip()
         content = str(item.get("content") or "").strip()
         source = str(item.get("source") or title).strip()
         source_id = str(item.get("source_id") or "").strip()
-        doc_id = str(item.get("doc_id") or "").strip()
         source_url = str(item.get("source_url") or "").strip()
-        records.append(
-            f"[{index}] 标题：{title}\n内容：{content[:1200]}\n"
-            f"来源：{source}"
-            + (f"\n来源编号：{source_id}" if source_id else "")
-        )
-        sources.append({
+        kind = str(item.get("kind") or "doc").strip() or "doc"
+
+        raw_ref = item.get("reference")
+        ref_public = None
+        if isinstance(raw_ref, dict):
+            ref_public = {key: raw_ref.get(key) for key in ref_keys if key in raw_ref}
+
+        probe = {
+            "id": index, "title": title, "source": source,
+            "kind": kind, "reference": ref_public,
+        }
+        if kind in ("reference", "notice"):
+            segments: list[dict] = []
+            query_best = None
+        else:
+            segments = citations.split_source_segments(content, kind)
+            query_best = citations.best_for_query(segments, query, probe) if query else None
+
+        if kind == "reference":
+            headline = (ref_public or {}).get("headline") or content[:citations.MAX_QUOTE]
+            fallback_quote = {
+                "quote": str(headline), "locator": "营养参考值", "match": "reference",
+            }
+        elif kind == "notice":
+            fallback_quote = {
+                "quote": content[:citations.MAX_QUOTE], "locator": "提示", "match": "notice",
+            }
+        else:
+            fallback_quote = query_best
+
+        source_obj = {
             "id": index,
             "title": title,
             "source": source,
             "source_id": source_id or None,
-            # 文档 ID 仅作内部溯源，不参与正文引用编号（避免模型把 doc_id 当 [n] 引用）
-            "doc_id": doc_id or None,
             "url": source_url or None,
             "snippet": content[:120],
-        })
-    material = "\n\n".join(records)
-    return material, sources
+            "kind": kind,
+            "fallback_quote": fallback_quote,
+            "quotes": [],
+        }
+        if ref_public:
+            source_obj["reference"] = ref_public
+        sources.append(source_obj)
+        docs[str(index)] = {
+            "content": content,
+            "segments": segments,
+            "query_best": query_best,
+        }
+
+        if kind == "reference" and ref_public and ref_public.get("headline"):
+            material_body = f"{ref_public['headline']}\n数值：{content}"[:1200]
+        else:
+            material_body = content[:1200]
+        related = ""
+        if (
+            query_best
+            and query_best.get("quote")
+            and query_best["quote"] not in content[:1200]
+        ):
+            related = f"\n相关段落：{query_best['quote']}"
+        records.append(
+            f"[{index}] 标题：{title}\n内容：{material_body}{related}\n"
+            f"来源：{source}"
+            + (f"\n来源编号：{source_id}" if source_id else "")
+        )
+
+    return "\n\n".join(records), sources, docs
 
 
 def _explain_material(plan: dict) -> dict:
@@ -832,6 +897,166 @@ def _profile_brief(profile: dict) -> str:
     )
 
 
+# 通用膳食小知识（生成方案后补一句，仅作科普，不评价本方案）。
+# 口径参考《中国居民膳食指南（2022）》通用原则；只放无需数值、无医学定论的句子。
+_DIET_TIPS = {
+    "fat_loss": [
+        "一餐里蔬菜、蛋白质和主食搭配着吃，比单吃主食更扛饿，也更容易坚持。",
+        "蛋白质分散到三餐，比集中在一顿更有利于保留肌肉。",
+        "主食里掺一部分全谷物或杂豆，膳食纤维更多，饱腹感也更久。",
+    ],
+    "glucose_control": [
+        "吃饭时先吃蔬菜和蛋白质，主食留到最后，餐后血糖会更平稳。",
+        "主食粗细搭配、细嚼慢咽，比快速吃完更有利于血糖平稳。",
+        "水果放在两餐之间吃，比饭后立刻吃更稳妥。",
+    ],
+    "muscle_gain": [
+        "蛋白质分散到每餐，比一顿猛补更有利于身体利用。",
+        "训练后的一餐可以优先安排优质蛋白，再搭配适量主食帮助恢复。",
+        "主食和蛋白质一起吃，比只补蛋白更有利于增肌。",
+    ],
+    "digestive_health": [
+        "肠胃敏感时，蔬菜做熟一些、主食选易消化的，通常更舒服。",
+        "膳食纤维要慢慢加量，同时喝够水，肠胃更容易适应。",
+        "少食多餐、细嚼慢咽，比一次吃太饱更温和。",
+    ],
+    "maintain": [
+        "一餐里主食、蛋白质和蔬菜搭配着吃，营养会更均衡。",
+        "吃饭时先吃蔬菜和蛋白质，主食留到最后，饱腹感更好。",
+        "主食粗细搭配，膳食纤维和 B 族维生素会更丰富。",
+    ],
+}
+
+_DIET_TIP_SOURCE = "《中国居民膳食指南（2022）》"
+
+
+_DIET_TOPICS = [
+    "饮食结构 主食 蛋白质 蔬菜 搭配",
+    "进食顺序 先吃蔬菜 蛋白质 主食",
+    "全谷物 杂豆 膳食纤维 主食粗细搭配",
+    "蛋白质 分配 三餐 饱腹感",
+]
+
+_GOAL_LABEL = {
+    "fat_loss": "减脂",
+    "glucose_control": "控糖",
+    "muscle_gain": "增肌",
+    "digestive_health": "肠胃",
+    "maintain": "均衡饮食",
+}
+
+_GOAL_HINTS = {
+    "fat_loss": ("减重", "减脂", "肥胖", "膳食指南"),
+    "glucose_control": ("糖尿病", "血糖", "控糖"),
+    "muscle_gain": ("增肌", "运动", "蛋白"),
+    "digestive_health": ("肠胃", "消化", "膳食纤维"),
+    "maintain": ("膳食指南", "均衡", "居民"),
+}
+
+# RAG 句子过滤：只保留通用、无数字、无医疗定论的短句。
+_DIET_TIP_BAD_WORDS = (
+    "药", "胰岛素", "医生", "治疗", "诊断", "处方", "并发症", "患者",
+    "风险", "缺乏", "不足", "偏低", "可能导致",
+    "名称", "类别", "主要功能", "缺乏表现", "食物来源",
+)
+_DIET_TIP_KEYWORDS = (
+    "主食", "蔬菜", "蛋白", "顺序", "全谷", "杂豆",
+    "膳食纤维", "饮食", "三餐", "餐后", "饱腹",
+)
+
+# 每天/每目标只查一次 RAG，失败也缓存，避免重复拖慢生成。
+_RAG_TIP_CACHE: dict[tuple[str, str, int], tuple[str, str] | None] = {}
+
+
+def _pick_rag_sentence(content: str) -> str:
+    """从知识库段落里挑一句通用、无数字、无医疗定论的短句。"""
+    text = re.sub(r"\s+", " ", str(content or "")).strip()
+    if not text:
+        return ""
+    for part in re.split(r"[。！？；;]\s*", text):
+        s = part.strip()
+        if not (15 <= len(s) <= 80):
+            continue
+        if re.search(r"[0-9]", s) or "：" in s or ":" in s:
+            continue
+        if any(w in s for w in _DIET_TIP_BAD_WORDS):
+            continue
+        if not any(k in s for k in _DIET_TIP_KEYWORDS):
+            continue
+        return s
+    return ""
+
+
+def _rag_diet_tip(profile: dict | None) -> tuple[str, str] | None:
+    """RAG 补充：按目标 + 主题检索一条通用小知识；无合适句返回 None。"""
+    goal = (profile or {}).get("goal_code") or "maintain"
+    ordinal = date.today().toordinal()
+    topic = _DIET_TOPICS[ordinal % len(_DIET_TOPICS)]
+    key = (goal, topic, ordinal)
+    if key in _RAG_TIP_CACHE:
+        return _RAG_TIP_CACHE[key]
+
+    result: tuple[str, str] | None = None
+    try:
+        query = f"{_GOAL_LABEL.get(goal, '均衡饮食')} {topic}"
+        r = bc.rag_query(query, 3)
+        best_score = -1
+        for item in (r.get("items") or []):
+            if str(item.get("kind") or "doc") != "doc":
+                continue
+            title = str(item.get("title") or "")
+            source = str(item.get("source") or "").strip()
+            sentence = _pick_rag_sentence(item.get("content") or "")
+            if not sentence:
+                continue
+            goal_score = sum(2 for h in _GOAL_HINTS.get(goal, ()) if h in title or h in source)
+            # 目标相关度为 0 时直接跳过，避免把糖尿病/血脂指南的句子套给减脂/增肌用户。
+            if goal_score <= 0:
+                continue
+            score = goal_score + sum(1 for k in _DIET_TIP_KEYWORDS if k in sentence)
+            if score > best_score:
+                best_score = score
+                result = (sentence, source or title)
+    except Exception:
+        result = None
+
+    _RAG_TIP_CACHE[key] = result
+    return result
+
+
+def _diet_tip(profile: dict | None, plan: dict | None = None) -> tuple[str, str]:
+    """生成方案后补一句通用膳食小知识：RAG 优先，失败回退方案建议 / 精选库。"""
+    rag = _rag_diet_tip(profile)
+    if rag:
+        return rag
+
+    pool: list[tuple[str, str]] = []
+    for s in _iter_slots(plan or {}):
+        picked = s.get("selected_candidate") or ((s.get("candidates") or [None])[0])
+        advice = (picked or {}).get("eating_order_advice")
+        advice = str(advice).strip() if advice else ""
+        if advice and all(advice != t for t, _ in pool):
+            pool.append((advice, ""))
+    goal = (profile or {}).get("goal_code") or "maintain"
+    for tip in _DIET_TIPS.get(goal, _DIET_TIPS["maintain"]):
+        if all(tip != t for t, _ in pool):
+            pool.append((tip, _DIET_TIP_SOURCE))
+    if not pool:
+        return ("", "")
+    return pool[date.today().toordinal() % len(pool)]
+
+
+def _diet_tip_suffix(profile: dict | None, plan: dict | None = None) -> str:
+    """生成方案后追加的小知识：确定性内容，正文结束后单独成段。"""
+    tip, _source = _diet_tip(profile, plan)
+    if not tip:
+        return ""
+    tip = tip.strip()
+    if tip[-1] not in "。！？":
+        tip += "。"
+    return f"\n\n小知识：{tip}"
+
+
 def _profile_constraints(profile: dict) -> str:
     """咨询场景硬约束摘要（目标/过敏/忌口/疾病/宗教），供 rag_qa / reverse_nutrition / explain 注入（A14）。"""
     if not profile:
@@ -869,7 +1094,7 @@ def _goal_knowledge(profile: dict) -> str:
     }.get(goal, "均衡膳食 营养")
     try:
         r = bc.rag_query(query, 3)
-        material, _ = _rag_material(r.get("items", []), limit=3)
+        material, _, _ = _rag_material(r.get("items", []), limit=3, query=query)
         return material or ""
     except Exception:
         return ""
@@ -1098,7 +1323,11 @@ def _fast_generate(user_id, profile, message, kind, intent, history, on_status, 
         f"{_plan_coverage_feedback(plan)}"
     )
     narration = _narrate(message, narrate_ctx, fallback, history)
-    return {"narration": narration, "blocks": [blocks.meal_card_block(plan)]}
+    return {
+        "narration": narration,
+        "blocks": [blocks.meal_card_block(plan)],
+        "suffix": _diet_tip_suffix(profile, plan),
+    }
 
 
 _REVIEW_SYSTEM = (
@@ -1154,7 +1383,8 @@ def _rich_generate(user_id, profile, message, kind, intent, history, on_status, 
     if on_status:
         on_status("正在审查方案")
     return {"narration": _review_plan(message, rich, plan, history, profile),
-            "blocks": [blocks.meal_card_block(plan)]}
+            "blocks": [blocks.meal_card_block(plan)],
+            "suffix": _diet_tip_suffix(profile, plan)}
 
 
 def _tool_exec(name: str, args: dict, ctx: dict, on_status=None) -> dict:
@@ -1308,7 +1538,7 @@ def _tool_exec(name: str, args: dict, ctx: dict, on_status=None) -> dict:
         try:
             r = bc.rag_query(q, 5)
             items = r.get("items", [])
-            content, _ = _rag_material(items)
+            content, _, _ = _rag_material(items, query=q)
         except Exception:
             content = ""
         if not content:
@@ -1977,10 +2207,11 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
         try:
             r = bc.reverse_nutrition(message, 5)
             items = r.get("items", [])
-            content, sources = _rag_material(items)
+            content, sources, docs = _rag_material(items, query=message)
         except Exception:
             content = ""
             sources = []
+            docs = {}
 
         constraints = _profile_constraints(profile)
         fallback = "单看症状无法下结论，建议先就医检查；饮食上注意均衡，可结合档案做针对性调整（仅供参考，不构成诊断）。"
@@ -1997,7 +2228,10 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
         )
         # A8：免责声明由代码统一附加一次；来源走结构化 sources（A10），不再拼 markdown 页脚
         suffix = "\n\n> 以上营养线索仅供参考、不构成医学诊断，如有不适请及时就医。"
-        return {"narration": narration, "suffix": suffix, "sources": sources, "blocks": []}
+        return {
+            "narration": narration, "suffix": suffix,
+            "sources": sources, "blocks": [], "_citation_docs": docs,
+        }
 
     # 知识问答
     # 解释「为什么这样搭」
@@ -2033,10 +2267,11 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
         try:
             r = bc.rag_query(message, 5)
             items = r.get("items", [])
-            content, sources = _rag_material(items)
+            content, sources, docs = _rag_material(items, query=message)
         except Exception:
             content = ""
             sources = []
+            docs = {}
 
         if not content:
             return {
@@ -2059,7 +2294,10 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
             history,
             temperature=0.6,
         )
-        return {"narration": narration, "sources": sources, "blocks": []}
+        return {
+            "narration": narration, "sources": sources,
+            "blocks": [], "_citation_docs": docs,
+        }
 
     # 兜底（理论上不可达：classify 的 intent 均有分支，chat/plan_*/shopping_list 已路由到 _agent_loop）
     return {"text": "这个我暂时答不好。可以让我排今天的三餐、换候选、或生成膳食报告。", "blocks": []}
