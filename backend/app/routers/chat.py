@@ -112,15 +112,21 @@ def _save_message(
     content: str,
     db: Session,
     blocks: list[dict] | None = None,
+    sources: list[dict] | None = None,
+    sections: list[dict] | None = None,
 ) -> None:
     """消息落库。流式回复在流结束时整段落库，避免每帧一次 INSERT。
 
     blocks：本轮下发、需随消息持久化的内容型结构化块（meal_card / shopping_list /
     nutrition_report），写入 app.message.structured_output 供历史会话回看还原（IMP-001 方案 A）。
+    sources / sections：A10 结构化引用、A12 结构化分节，一并存档，历史回看仍能还原引用卡片。
     """
-    if not content and not blocks:
+    if not content and not blocks and not sources and not sections:
         return
-    structured = json.dumps({"blocks": blocks or []}, ensure_ascii=False)
+    structured = json.dumps(
+        {"blocks": blocks or [], "sources": sources or [], "sections": sections or []},
+        ensure_ascii=False,
+    )
     db.execute(
         text(
             "INSERT INTO app.message (conversation_id, role, content, tool_calls, structured_output) "
@@ -245,8 +251,10 @@ def _agent_events(req: ChatRequest, conversation_id: int, token: str | None = No
                     yield "status", {"stage": data.get("stage", "")}
                 elif event == "done":
                     # Agent 的 done 只带自己的 conversation_id / message_id，这里不透传；
-                    # B1：但其中的 suggestions（快捷追问）要带出去，由后端自己的 done 下发
+                    # B1 / A10 / A12：suggestions、结构化引用、结构化分节要带出去，由后端自己的 done 下发
                     yield "suggestions", data.get("suggestions") or []
+                    yield "sources", data.get("sources") or []
+                    yield "sections", data.get("sections") or []
                 # Agent 侧的其它事件（如有）不在契约内，忽略
 
 
@@ -309,6 +317,8 @@ def agent_chat(
         assistant_text: list[str] = []
         structured_blocks: list[dict] = []
         suggestions: list = []
+        sources: list = []
+        sections: list = []
 
         try:
             if not _profile_exists(db, req.user_id) and not _looks_like_profile_input(req.message):
@@ -350,6 +360,14 @@ def agent_chat(
                             if event == "suggestions":
                                 # B1：Agent 的快捷追问，留给后端自己的 done 统一下发
                                 suggestions = _normalize_suggestions(data)
+                                continue
+                            if event == "sources":
+                                # A10：结构化引用（title/source/source_id/url/snippet），随 done 下发前端
+                                sources = data if isinstance(data, list) else []
+                                continue
+                            if event == "sections":
+                                # A12：结构化分节 {sections:[{title, points[]}]}，随 done 下发前端
+                                sections = data if isinstance(data, list) else []
                                 continue
                             if event == "message":
                                 assistant_text.append(data.get("content") or "")
@@ -403,7 +421,13 @@ def agent_chat(
             try:
                 if not req.silent:
                     _save_message(
-                        conversation_id, "assistant", "".join(assistant_text), db, blocks=structured_blocks
+                        conversation_id,
+                        "assistant",
+                        "".join(assistant_text),
+                        db,
+                        blocks=structured_blocks,
+                        sources=sources,
+                        sections=sections,
                     )
             except Exception:  # noqa: BLE001
                 logger.exception("助手回复落库失败（不影响已下发的流）")
@@ -415,6 +439,9 @@ def agent_chat(
                     "finish_reason": finish_reason,
                     # B1：快捷追问随 done 下发，前端渲染成气泡下方 chip
                     "suggestions": suggestions,
+                    # A10 / A12：结构化引用与分节随 done 下发（前端 chat.js 已消费 payload.sources）
+                    "sources": sources,
+                    "sections": sections,
                 },
             )
 

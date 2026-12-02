@@ -39,6 +39,25 @@ class ChatCardContext(unittest.TestCase):
                 self.assertEqual(events[-1][1]['meal_plan_id'],101)
                 self.assertEqual(events[-1][1]['finish_reason'],'stop')
 
+    def test_done_carries_structured_sources_and_sections(self):
+        # BUG-057：A10 结构化引用 / A12 结构化分节随 done 下发，不能再被后端吞掉
+        src = [{'id': 1, 'title': '钙摄入建议', 'source': 'DRI', 'source_id': 'DRI-2023',
+                'url': 'https://example.test/dri', 'snippet': '一段检索内容'}]
+        secs = [{'title': '搭配依据', 'points': ['蛋白质足', '油盐少']}]
+        events, _ = self.request(
+            {'meal_plan_id': 101, 'slots': []}, 'confirm',
+            lambda *args: iter([
+                ('suggestions', ['下一步']),
+                ('sources', src),
+                ('sections', secs),
+            ]),
+        )
+        done = events[-1][1]
+        self.assertEqual(events[-1][0], 'done')
+        self.assertEqual(done['sources'], src)
+        self.assertEqual(done['sections'], secs)
+        self.assertEqual(done['suggestions'], ['下一步'])
+
     def test_missing_or_foreign_plan_stops_before_agent(self):
         events,count = self.request(None,'confirm',lambda *args: iter([]))
         self.assertEqual(count,0)
