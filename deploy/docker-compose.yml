@@ -48,7 +48,8 @@ services:
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
       # 游客体验：登录页一键创建临时访客账号（无密码）
       GUEST_LOGIN_ENABLED: "true"
-      DEMO_TOKEN_EXPIRE_MINUTES: "10080"
+      # 登录勾选「记住我」时的 token 有效期（分钟）
+      REMEMBER_TOKEN_EXPIRE_MINUTES: "10080"
     depends_on:
       db:
         condition: service_healthy
