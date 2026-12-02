@@ -65,12 +65,12 @@
             <div v-if="expanded" class="cite-source-list">
               <div
                 v-for="row in visibleSources"
-                :key="row.source.id || row.n"
+                :key="row.source.id || row.oldN"
                 class="cite-card"
-                :class="{ 'cite-card-flash': flashId === String(row.source.id ?? row.n) }"
-                :data-cite-card="String(row.source.id ?? row.n)"
+                :class="{ 'cite-card-flash': flashId === String(row.source.id ?? row.oldN) }"
+                :data-cite-card="String(row.source.id ?? row.oldN)"
               >
-                <span class="cite-card-index">{{ row.n }}</span>
+                <span class="cite-card-index">{{ row.displayN }}</span>
                 <div class="cite-card-body">
                   <a
                     v-if="row.source.url"
@@ -181,24 +181,35 @@ const sourceList = computed(() =>
   (props.message.sources || []).filter((s) => s && typeof s === 'object')
 )
 
-/** 正文实际引用到的编号集合；用于文末只列「相应」来源，避免把未用上的检索结果也当参考文献 */
-const citedNumbers = computed(() => {
-  const set = new Set()
+/**
+ * 正文引用编号重排：按首次出现顺序映射为 1..k。
+ * 检索结果可能只被引用一部分（如 1、2、4），直接沿用原编号会出现断档；
+ * 这里只影响展示编号，data-cite 仍保留检索原编号，用于回溯 source。
+ */
+const citationMap = computed(() => {
+  const map = new Map()
   // 与 markdown 规则保持一致：[n](url) 是链接，不算正文引用
   const re = /\[(\d+)\](?!\()/g
   let m
   while ((m = re.exec(String(props.message.text || '')))) {
-    const n = Number(m[1])
-    if (n >= 1 && n <= sourceList.value.length) set.add(n)
+    const oldN = Number(m[1])
+    if (oldN >= 1 && oldN <= sourceList.value.length && !map.has(oldN)) {
+      map.set(oldN, map.size + 1)
+    }
   }
-  return set
+  return map
 })
 
-/** 文末来源行：保留原始编号（正文 [4] 就对应 4），只过滤掉正文未引用的条目 */
+/** 文末来源行：只列正文实际引用的条目；显示编号按首次引用顺序重排 */
 const visibleSources = computed(() => {
-  const rows = sourceList.value.map((source, i) => ({ source, n: i + 1 }))
-  if (!citedNumbers.value.size) return rows
-  return rows.filter((row) => citedNumbers.value.has(row.n))
+  const rows = sourceList.value.map((source, i) => ({ source, oldN: i + 1 }))
+  if (!citationMap.value.size) {
+    return rows.map((row) => ({ ...row, displayN: row.oldN }))
+  }
+  return rows
+    .filter((row) => citationMap.value.has(row.oldN))
+    .map((row) => ({ ...row, displayN: citationMap.value.get(row.oldN) }))
+    .sort((a, b) => a.displayN - b.displayN)
 })
 
 /** 按正文编号 n 找对应引用：先按下标（第 n 条），再按 id 兜底 */
@@ -241,7 +252,10 @@ function badgeOf(s) {
 
 /** 流式期间 sources 未到，[n] 保持纯文本；done 后按来源数量转成可交互上标 */
 const bodyHtml = computed(() =>
-  renderMarkdown(props.message.text, { citeMax: sourceList.value.length })
+  renderMarkdown(props.message.text, {
+    citeMax: sourceList.value.length,
+    citeMap: citationMap.value
+  })
 )
 
 function chipFrom(ev) {
@@ -476,8 +490,8 @@ const showSuggestions = computed(
   white-space: normal;
   font-size: 15.5px;
   line-height: 1.8;
-  /* 中文舒适行宽约 40~45 字；880px 在 15px 下约 58 字/行，读起来太密 */
-  max-width: 44em;
+  /* 正文宽度跟随对话栏，避免右侧突然空出一块；密度靠字号/行高/段距改善 */
+  max-width: 100%;
 }
 /* .bubble .md 提升优先级，压过 base.css 里 .msg.ai .bubble p{margin:0} */
 .bubble .md :deep(p) { margin: 0 0 14px; }
@@ -487,11 +501,11 @@ const showSuggestions = computed(
 .md :deep(h1),
 .md :deep(h2),
 .md :deep(h3),
-.md :deep(h4) { color: var(--text-main); font-weight: 600; line-height: 1.35; }
-.md :deep(h1) { font-size: 22px; margin: 28px 0 14px; }
-.md :deep(h2) { font-size: 19px; margin: 26px 0 12px; }
-.md :deep(h3) { font-size: 16px; font-weight: 600; margin: 24px 0 10px; }
-.md :deep(h4) { font-size: 15px; font-weight: 600; margin: 18px 0 8px; }
+.md :deep(h4) { color: var(--text-main); font-weight: 700; line-height: 1.4; letter-spacing: 0.01em; }
+.md :deep(h1) { font-size: 24px; margin: 36px 0 16px; }
+.md :deep(h2) { font-size: 21px; margin: 34px 0 14px; }
+.md :deep(h3) { font-size: 18px; margin: 30px 0 12px; }
+.md :deep(h4) { font-size: 16.5px; margin: 24px 0 10px; }
 /* 首个元素贴顶，避免开头空一块 */
 .md :deep(> :first-child) { margin-top: 0; }
 
@@ -501,7 +515,8 @@ const showSuggestions = computed(
 .md :deep(li) { margin: 6px 0; line-height: 1.75; }
 .md :deep(li::marker) { color: var(--brand); }
 
-.md :deep(strong) { font-weight: 650; }
+/* 正文加粗降到 600，避免和 700 的标题抢层级 */
+.md :deep(strong) { font-weight: 600; }
 .md :deep(hr) { border: none; border-top: 1px solid var(--border-soft, #e5e7eb); margin: 12px 0; }
 
 /* 表格：字号与正文同级、表头浅底、行 hover */
@@ -531,27 +546,32 @@ const showSuggestions = computed(
 .md :deep(blockquote) { border-left: 3px solid #4a7c59; margin: 12px 0 0; padding: 4px 0 4px 12px; color: #6b6b6b; font-size: 13px; line-height: 1.7; }
 .md :deep(a) { color: #4a7c59; }
 
-/* F5（IMP-063）：正文上标引用。v-html 注入的节点用 :deep 命中，避免 scoped 失效 */
+/* F5（IMP-063）：正文上标引用做成小气泡。v-html 注入的节点用 :deep 命中，避免 scoped 失效 */
 .md :deep(.cite-ref) {
-  display: inline-block;
-  height: 14px;
-  margin: 0 1px 0 2px;
-  padding: 0 3px;
-  border-radius: 4px;
-  color: var(--brand-hover, #3d6a4b);
-  background: transparent;
-  font-size: 10.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 15px;
+  margin: 0 2px 0 0;
+  padding: 0 4px;
+  border: 1px solid var(--cite-chip-border, #d3e4d8);
+  border-radius: 999px;
+  background: var(--cite-chip-bg, #e9f2ec);
+  color: var(--cite-chip-text, #35634a);
+  font-size: 10px;
   font-weight: 700;
-  line-height: 14px;
+  line-height: 13px;
   vertical-align: super;
   cursor: pointer;
   user-select: none;
-  transition: background 0.12s, color 0.12s;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
 .md :deep(.cite-ref:hover),
 .md :deep(.cite-ref:focus-visible) {
-  color: var(--brand, #4a7c59);
-  background: var(--brand-light, #eef3ee);
+  background: var(--cite-chip-bg-hover, #dcebdf);
+  border-color: var(--brand, #4a7c59);
+  color: var(--brand-hover, #3d6a4b);
   outline: none;
 }
 
@@ -563,10 +583,10 @@ const showSuggestions = computed(
   flex-direction: column;
   gap: 7px;
   padding: 12px 14px;
-  border: 1px solid var(--border-soft, #e5e7eb);
+  border: 1px solid var(--cite-chip-border, #d3e4d8);
   border-radius: 12px;
-  background: #fff;
-  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.06);
+  background: var(--cite-popover-bg, #fff);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.04);
   overflow-y: auto;
   animation: cite-pop-in 0.12s ease-out;
 }
@@ -585,8 +605,8 @@ const showSuggestions = computed(
   flex: none;
   padding: 1px 7px;
   border-radius: 999px;
-  background: var(--brand-light, #eef3ee);
-  color: var(--brand-hover, #3d6a4b);
+  background: var(--cite-chip-bg, #e9f2ec);
+  color: var(--cite-chip-text, #35634a);
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1.6;

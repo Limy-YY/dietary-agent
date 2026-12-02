@@ -398,7 +398,7 @@ button {
 
 .msg {
   width: 100%;
-  max-width: var(--content-max-w);
+  max-width: var(--chat-msg-max-w);
   margin: 0 auto;
   display: flex;
 }

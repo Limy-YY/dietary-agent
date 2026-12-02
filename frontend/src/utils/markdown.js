@@ -69,11 +69,10 @@ const HEADING_ICONS = {
   '膳食纤维': '🌾', '结构': '🍱', '油盐': '🧂', '总结': '📌',
 }
 
-// 标题装饰：h3 小节标题按文档顺序编号（1. 2. 3.），h2 总标题只加图标、不编号；
-// 序号与 emoji 都由前端确定性生成，不依赖 LLM 输出（避免模型漏标/乱标）。
+// 标题装饰：命中图标表时加 emoji；不自动编号（编号会让 h3 看起来像列表项，
+// 削弱与正文的层级差）。emoji 由前端确定性生成，不依赖 LLM 输出。
 function normalizeSpacing(text) {
   const out = []
-  let h3Index = 0
   for (const raw of String(text).split('\n')) {
     const line = raw.replace(/[ \t]+$/, '') // 去行尾空格，防「两个空格+换行」触发硬换行 <br>
     const t = line.trim()
@@ -84,15 +83,9 @@ function normalizeSpacing(text) {
     }
     const m = processed.match(/^(#{1,4})\s*(.+?)\s*$/)
     if (m) {
-      const level = m[1].length
       const text = m[2]
       const icon = HEADING_ICONS[text] ? `${HEADING_ICONS[text]} ` : ''
-      if (level === 3) {
-        h3Index += 1
-        processed = `### ${h3Index}. ${icon}${text}`
-      } else if (icon) {
-        processed = `${m[1]} ${icon}${text}`
-      }
+      if (icon) processed = `${m[1]} ${icon}${text}`
     }
     out.push(processed)
   }
@@ -131,9 +124,12 @@ md.inline.ruler.before('link', 'citation_ref', (state, silent) => {
   if (after < state.posMax && src.charCodeAt(after) === 0x28 /* ( */) return false
 
   if (!silent) {
+    // citeMap：检索原编号 → 展示编号（按首次引用顺序重排，避免 1、2、4 断档）
+    const citeMap = state.env?.citeMap
+    const displayN = citeMap && typeof citeMap.get === 'function' ? (citeMap.get(n) ?? n) : n
     const token = state.push('citation_ref', '', 0)
-    token.content = String(n)
-    token.meta = { n }
+    token.content = String(displayN)
+    token.meta = { n, displayN }
   }
   state.pos = after
   return true
@@ -141,7 +137,8 @@ md.inline.ruler.before('link', 'citation_ref', (state, silent) => {
 
 md.renderer.rules.citation_ref = (tokens, idx) => {
   const n = tokens[idx].meta?.n ?? tokens[idx].content
-  return `<sup class="cite-ref" data-cite="${n}" tabindex="0" role="button" aria-label="引用 ${n}">${n}</sup>`
+  const displayN = tokens[idx].meta?.displayN ?? n
+  return `<sup class="cite-ref" data-cite="${n}" tabindex="0" role="button" aria-label="引用 ${displayN}">${displayN}</sup>`
 }
 
 export function renderMarkdown(text, env = {}) {

@@ -18,6 +18,13 @@
   --brand-light: #eef3ee;
   --brand-medium: #dce8df;
 
+  /* 引用气泡：正文上标小胶囊 + 悬浮卡淡色底 */
+  --cite-chip-bg: #e9f2ec;
+  --cite-chip-bg-hover: #dcebdf;
+  --cite-chip-border: #d3e4d8;
+  --cite-chip-text: #35634a;
+  --cite-popover-bg: #ffffff;
+
   /* 图表 */
   --chart-protein: #5ba36c;
   --chart-carb: #f2a33a;
@@ -37,6 +44,8 @@
   --tool-bar-w: 64px;
   --tool-panel-w: 340px;
   --content-max-w: 880px;
+  /* 对话气泡列单独收窄一点；输入栏/快捷提示仍按 content-max-w，不强制左右对齐 */
+  --chat-msg-max-w: 830px;
   /* 食谱表热量列宽：容得下「1200 kcal」，历史详情弹窗的天头/按钮盒共轴复用 */
   --kcal-col-w: 100px;
 
