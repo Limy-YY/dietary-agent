@@ -431,8 +431,8 @@ export const useChatStore = defineStore('chat', () => {
                 .filter(Boolean)
                 .slice(0, 4)
             }
-            // F5：done 帧兜底下发结构化引用
-            if (Array.isArray(payload.sources) && !aiMsg.sources?.length) {
+            // F5：done 帧兜底下发结构化引用；非空时覆盖，确保第二帧 quotes 丢失也能拿到最终版
+            if (Array.isArray(payload.sources) && payload.sources.length) {
               aiMsg.sources = normalizeSources(payload.sources)
             }
             session.updatedAt = new Date().toISOString()
