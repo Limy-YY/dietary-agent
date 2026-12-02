@@ -829,3 +829,12 @@
 - **状态**：已修（2026-12-02）。
 - **修复**：参考来源行复用 `.pt-field`（同一 `grid-template-columns: 60px 1fr`），标签改用 `.pt-label`，chip 包进 `.pt-value.pt-ref-list`；`.pt-refs` 只保留 `margin-top`，删除独立的 flex 与 `.pt-refs-label`。
 - **验证**：mock 模式真实渲染实测四行标签 left 均为 1069px、正文列 left 均为 1137px，grid 为 `60px / 208px`；`npm run build` 通过。
+
+## BUG-073 · 退出登录确认框内边距过窄、四边贴边
+
+- **现象**：侧边栏「退出登录」确认框标题、正文、按钮几乎贴着边框，标题与正文之间、正文与按钮之间间距局促，圆角 4px 偏生硬，与系统其他弹窗的留白差异明显。
+- **层面**：前端侧边栏（`frontend/src/components/sidebar/SessionSidebar.vue`）+ 全局样式（`frontend/src/styles/base.css`）。
+- **根因**：用的是 Element Plus `ElMessageBox`，其默认 `--el-messagebox-padding-primary: 12px`、`border-radius: 4px`；项目此前只给 `el-dialog` 定制过 26/32px 内边距与 16px 圆角，MessageBox 未纳入统一规范。
+- **状态**：已修（2026-12-02）。
+- **修复**：调用处加 `customClass: 'app-confirm-box'`；`base.css` 全局覆盖（MessageBox teleport 到 body，scoped 样式无效）：内边距 24/28px、圆角 16px、阴影对齐 `el-dialog`，标题 17px/600，标题下间距 14px，关闭按钮 28×28 内移，按钮区上间距 22px、按钮间距 10px、按钮 36px 高 / 最小宽 84px。
+- **验证**：`npm run build` 通过；浏览器刷新后目测验收。

@@ -134,7 +134,8 @@ async function logout() {
     await ElMessageBox.confirm('确定要退出登录吗？', '退出登录', {
       confirmButtonText: '退出',
       cancelButtonText: '取消',
-      type: 'warning'
+      type: 'warning',
+      customClass: 'app-confirm-box'
     })
   } catch (e) {
     return /* 用户取消 */
