@@ -731,6 +731,13 @@ const showSuggestions = computed(
 
 /* 正文加粗降到 600，避免和 700 的标题抢层级 */
 .md :deep(strong) { font-weight: 600; }
+
+/* 免责/口径小字：只由 markdown.js 的 <small> 白名单产生，不开放其他 HTML */
+.md :deep(small.md-disclaimer) {
+  font-size: 0.85em;
+  line-height: 1.7;
+  color: var(--text-sub);
+}
 .md :deep(hr) { border: none; border-top: 1px solid var(--border-soft, #e5e7eb); margin: 12px 0; }
 
 /* 表格：字号与正文同级、表头浅底、行 hover */

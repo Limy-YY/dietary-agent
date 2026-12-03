@@ -18,6 +18,37 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
   return defaultLinkOpen ? defaultLinkOpen(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)
 }
 
+// P0：只放行 <small> 作为免责/口径小字，其余 HTML 继续转义。
+// 不用 html:true，避免 LLM 输出任意标签（script / img onerror）造成 XSS。
+// 插在 html_inline 之前：代码块、链接、强调等先处理，避免误伤。
+const SMALL_OPEN = /^<small(?:\s[^>]*)?>/i
+const SMALL_CLOSE = /^<\/small\s*>/i
+
+md.inline.ruler.before('html_inline', 'md_small', (state, silent) => {
+  const rest = state.src.slice(state.pos)
+  const open = SMALL_OPEN.exec(rest)
+  const close = open ? null : SMALL_CLOSE.exec(rest)
+  if (!open && !close) return false
+
+  if (open) {
+    if (!silent) state.push('md_small_open', 'small', 1)
+    state.pos += open[0].length
+    state.__mdSmallDepth = (state.__mdSmallDepth || 0) + 1
+    return true
+  }
+
+  // 没有配对的 <small> 时，</small> 保持普通文本（继续转义），不破坏 token 层级
+  if (!(state.__mdSmallDepth > 0)) return false
+  state.__mdSmallDepth -= 1
+  if (!silent) state.push('md_small_close', 'small', -1)
+  state.pos += close[0].length
+  return true
+})
+
+// 属性一律丢弃，只保留统一的 class，避免模型输出 class/style 干扰现有样式
+md.renderer.rules.md_small_open = () => '<small class="md-disclaimer">'
+md.renderer.rules.md_small_close = () => '</small>'
+
 // LLM 常把表格写成「制表符分隔」而不是 GFM 的「| … | … |」；这里把连续的制表符行转成竖线表格。
 function normalizeTables(text) {
   const lines = text.split('\n')

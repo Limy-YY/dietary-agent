@@ -9,7 +9,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "e2e": "node scripts/e2e.mjs",
-    "e2e:ui": "node scripts/ui-smoke.mjs"
+    "e2e:ui": "node scripts/ui-smoke.mjs",
+    "test:markdown": "node scripts/test-markdown.mjs"
   },
   "dependencies": {
     "axios": "^1.7.7",
