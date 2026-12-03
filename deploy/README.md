@@ -24,6 +24,7 @@
 - `database/migrations.manifest`：迁移清单（`migration_id|sql_file|check_sql|description`）。
 - `bash deploy/migrate.sh --check`：检查；有待执行退出 1。
 - `bash deploy/migrate.sh --apply`：先备份，再按清单应用 SQL 并登记到 `audit.schema_migration`。
+- `bash deploy/migrate.sh --register`：把「已应用但未登记」的迁移补登记（不执行 SQL）。
 - `update.sh` 在构建前执行 `--check`，有待执行会中止；`check-schema.sh` / `healthcheck.sh` 也会检查。
 - 新增 schema 变更：SQL 放 `database/`，在 manifest 加一行，然后 `--apply`。
 

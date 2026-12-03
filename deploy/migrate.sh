@@ -2,6 +2,7 @@
 # 轻量迁移检查/应用：读取 database/migrations.manifest。
 #   bash deploy/migrate.sh --check   # 只检查；有待执行则退出 1
 #   bash deploy/migrate.sh --apply   # 先备份，再按清单应用并登记到 audit.schema_migration
+#   bash deploy/migrate.sh --register# 把「已应用但未登记」的迁移补登记（不执行 SQL）
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,7 +33,12 @@ while IFS='|' read -r id file check desc; do
   fi
   present="$(psql_q "$check" | head -n 1)"
   if [ "$present" = "t" ] || [ "$present" = "1" ]; then
-    echo "[migrate] 已应用(未登记) $id"
+    if [ "$MODE" = "--register" ]; then
+      psql_q "INSERT INTO audit.schema_migration (migration_id, description, applied_by) VALUES ('$id', '$desc', 'migrate.sh --register') ON CONFLICT (migration_id) DO NOTHING;" >/dev/null
+      echo "[migrate] 已登记         $id"
+    else
+      echo "[migrate] 已应用(未登记) $id"
+    fi
     continue
   fi
   echo "[migrate] PENDING        $id  ($file)  $desc"
@@ -44,13 +50,13 @@ if [ "${#pending[@]}" -eq 0 ]; then
   exit 0
 fi
 
-if [ "$MODE" = "--check" ]; then
+if [ "$MODE" = "--check" ] || [ "$MODE" = "--register" ]; then
   echo "[migrate] ${#pending[@]} 项待执行；先备份再运行: bash deploy/migrate.sh --apply" >&2
   exit 1
 fi
 
 if [ "$MODE" != "--apply" ]; then
-  echo "用法: $0 --check | --apply" >&2
+  echo "用法: $0 --check | --apply | --register" >&2
   exit 2
 fi
 
