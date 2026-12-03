@@ -49,6 +49,10 @@
       <div class="bubble">
         <p class="greet-hi">你好，我是膳宝。</p>
         <p class="greet-sub">{{ isMobile ? '按你的档案配餐、算份量。点右上角的工具按钮，可以看食材清单、当前规划、历史方案和膳食报告；下面这些快捷按钮也可以直接试。' : '按你的档案配餐、算份量。右侧四个按钮放着食材清单、当前规划、历史方案和膳食报告，下面这些快捷按钮可以直接试。' }}</p>
+        <div v-if="!profile.hasProfile" class="greet-profile">
+          <span>首次使用需要先建档，填完后膳宝才能按你的情况配餐。</span>
+          <button type="button" class="greet-profile-btn" @click="openProfile">现在建档</button>
+        </div>
       </div>
     </div>
     <ChatMessage
@@ -76,12 +80,14 @@ import WelcomeScreen from './WelcomeScreen.vue'
 import { useChatStore } from '@/stores/chat.js'
 import { usePanelStore } from '@/stores/panel.js'
 import { useProfileStore } from '@/stores/profile.js'
+import { useUi } from '@/composables/useUi.js'
 import { useMobileNav } from '@/composables/useMobileNav.js'
 import logo from '@/assets/logo.jpg'
 
 const chat = useChatStore()
 const panel = usePanelStore()
 const profile = useProfileStore()
+const ui = useUi()
 const { isMobile, drawerOpen, toolsOpen, openDrawer, openTools } = useMobileNav()
 const scrollEl = ref(null)
 const autoStick = ref(true)
@@ -204,5 +210,33 @@ defineExpose({ scrollToBottom })
     min-width: 0;
     justify-content: center;
   }
+}
+
+.greet-profile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--brand-medium, #dce8df);
+  border-radius: 12px;
+  background: var(--brand-light, #eef3ee);
+  color: var(--text-sub, #6b7280);
+  font-size: 13px;
+}
+
+.greet-profile-btn {
+  border: none;
+  border-radius: 999px;
+  background: var(--brand, #4a7c59);
+  color: #fff;
+  font-size: 12.5px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+
+.greet-profile-btn:hover {
+  background: var(--brand-hover, #3d6a4b);
 }
 </style>
