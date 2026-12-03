@@ -88,7 +88,9 @@ class MainStreamTests(unittest.TestCase):
         deltas = [(i, data.get("delta")) for i, (event, data) in enumerate(events)
                   if event == "message" and data.get("delta")]
         self.assertEqual(len(block_indexes), 1)
+        first = next(i for i, delta in deltas if delta == "第一段")
         second = next(i for i, delta in deltas if delta == "第二段")
+        self.assertLess(first, block_indexes[0], "餐卡应在首个正文 token 后下发")
         self.assertLess(block_indexes[0], second, "餐卡应在整段叙事结束前下发")
 
     def test_narration_timeout_emits_artifact_and_done(self):

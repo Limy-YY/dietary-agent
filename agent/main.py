@@ -244,13 +244,15 @@ async def _stream(req: AgentChatRequest):
                     break
                 if tok is None:
                     break
+                text_parts.append(tok)
+                yield _sse("message", {"delta": tok})
                 if first_token:
+                    # 先让正文第一个 token 到达（正文气泡在 DOM 中位于餐卡上方），
+                    # 再下发 blocks，避免卡片先出现后被气泡顶下去；仍不等整段叙事结束。
                     first_token = False
                     frame = _blocks_frame()
                     if frame:
                         yield frame
-                text_parts.append(tok)
-                yield _sse("message", {"delta": tok})
 
             if not text_parts and narration.get("fallback"):
                 # LLM 首 token 超时 / 空流：用确定性 fallback 兜底，保证正文非空
