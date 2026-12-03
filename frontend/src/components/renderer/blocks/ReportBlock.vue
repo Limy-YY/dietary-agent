@@ -67,23 +67,29 @@
         <div class="rp-micro-grid">
           <div v-for="(m, i) in report.micro.items" :key="i" class="rp-micro">
             <MicroRing :item="m" :size="42" />
-            <div class="rp-micro-name">{{ m.name }}</div>
-            <div v-if="m.intake != null && m.target != null" class="rp-micro-note-item">
-              完整天日均 {{ fmtNum(m.intake) }}{{ m.unit }} / 参考 {{ fmtNum(m.target) }}{{ m.unit }}
-            </div>
-            <div v-if="m.covered_pct == null" class="rp-micro-note-item">
-              {{ report.coverage && report.coverage.full_days > 0 ? '该微量部分餐次缺数据，不判达标' : '无完整天，不判达标' }}
-            </div>
-            <div v-else class="rp-micro-note-item">
-              {{ fmtNum(m.achieved_days) }}/{{ fmtNum(m.valid_days) }} 天达标
-            </div>
-            <div class="rp-micro-flags">
-              <span v-if="m.over_days > 0" class="rp-flag over">超标 {{ fmtNum(m.over_days) }} 天</span>
-              <span v-if="m.under_days > 0" class="rp-flag under">不足 {{ fmtNum(m.under_days) }} 天</span>
+            <div class="rp-micro-info">
+              <div class="rp-micro-name">{{ m.name }}</div>
+              <div v-if="m.intake != null && m.target != null" class="rp-micro-note-item">
+                <span class="rp-micro-prefix">完整天日均 </span>{{ fmtNum(m.intake) }}{{ m.unit }} / 参考 {{ fmtNum(m.target) }}{{ m.unit }}
+              </div>
+              <div v-if="m.covered_pct == null" class="rp-micro-note-item">
+                {{ report.coverage && report.coverage.full_days > 0 ? '该微量部分餐次缺数据，不判达标' : '无完整天，不判达标' }}
+              </div>
+              <div v-else class="rp-micro-note-item">
+                {{ fmtNum(m.achieved_days) }}/{{ fmtNum(m.valid_days) }} 天达标
+              </div>
+              <div class="rp-micro-flags">
+                <span v-if="m.over_days > 0" class="rp-flag over">超标 {{ fmtNum(m.over_days) }} 天</span>
+                <span v-if="m.under_days > 0" class="rp-flag under">不足 {{ fmtNum(m.under_days) }} 天</span>
+              </div>
             </div>
           </div>
         </div>
-        <p class="rp-micro-note">环形百分比 = 完整天（三餐齐全）日均摄入 ÷ 每日参考量；「N/M 天达标」按「当日摄入 ≥ 参考量 80% 且未超每日上限」计。部分记录天不计入、不外推。</p>
+        <ul class="rp-micro-notes">
+          <li>环形百分比 = 完整天（三餐齐全）日均摄入 ÷ 每日参考量</li>
+          <li>「N/M 天达标」按「当日摄入 ≥ 参考量 80% 且未超每日上限」计</li>
+          <li>部分记录天不计入、不外推</li>
+        </ul>
       </div>
 
       <div v-if="report.daily_trend.length" class="rp-section">
@@ -133,10 +139,18 @@
         <span class="rc-foot-caret">{{ detailOpen ? '收起' : '展开' }}</span>
       </button>
       <div v-if="detailOpen" class="rc-quality">
-        <p v-for="(n, i) in report.data_quality_notes" :key="'q' + i" class="rc-quality-line">{{ n }}</p>
-        <p v-if="report.reference_hints.length" class="rc-quality-line">
-          {{ report.reference_hints.join('；') }}
-        </p>
+        <div v-if="report.data_quality_notes.length" class="rc-quality-group">
+          <div class="rc-quality-title">数据质量</div>
+          <ul class="rc-quality-list">
+            <li v-for="(n, i) in report.data_quality_notes" :key="'q' + i">{{ n }}</li>
+          </ul>
+        </div>
+        <div v-if="report.reference_hints.length" class="rc-quality-group">
+          <div class="rc-quality-title">统计口径</div>
+          <ul class="rc-quality-list">
+            <li v-for="(h, i) in report.reference_hints" :key="'h' + i">{{ h }}</li>
+          </ul>
+        </div>
       </div>
     </div>
   </div>
@@ -308,7 +322,7 @@ function barHeight(d) {
   margin-top: 2px;
   font-size: 10px;
   color: var(--text-sub);
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .rp-micro-flags {
@@ -336,11 +350,35 @@ function barHeight(d) {
   background: rgba(255, 152, 0, 0.12);
 }
 
-.rp-micro-note {
-  margin-top: 10px;
+/* 口径说明拆成分条要点：每行一条规则，避免整段文字扎堆 */
+.rp-micro-notes {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
   font-size: 11.5px;
   color: var(--text-sub);
   line-height: 1.6;
+}
+
+.rp-micro-notes li {
+  position: relative;
+  padding-left: 12px;
+}
+
+.rp-micro-notes li + li {
+  margin-top: 2px;
+}
+
+.rp-micro-notes li::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 0.62em;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
 }
 
 .rc-summary {
@@ -378,17 +416,47 @@ function barHeight(d) {
 }
 
 .rc-quality {
-  margin-top: 6px;
-  font-size: 11px;
+  margin-top: 8px;
+  font-size: 11.5px;
   color: var(--text-sub);
   line-height: 1.7;
 }
 
-.rc-quality-line {
-  margin: 0;
+.rc-quality-group + .rc-quality-group {
+  margin-top: 10px;
 }
 
-.rc-quality-line + .rc-quality-line {
-  margin-top: 2px;
+.rc-quality-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-main);
+  margin-bottom: 4px;
+}
+
+.rc-quality-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rc-quality-list li {
+  position: relative;
+  padding-left: 12px;
+}
+
+.rc-quality-list li + li {
+  margin-top: 4px;
+}
+
+.rc-quality-list li::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 0.62em;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
 }
 </style>

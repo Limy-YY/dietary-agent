@@ -1818,7 +1818,8 @@ button {
 
 .rp-micro-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  /* minmax(0, 1fr)：列宽可收缩到 0，长文案只在自己格子里折行，不再把整组撑出弹窗 */
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px 10px;
   text-align: center;
 }
@@ -1828,6 +1829,15 @@ button {
   flex-direction: column;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+}
+
+.rp-micro-info {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
 }
 
 .rp-micro-wrapper {
@@ -3958,6 +3968,8 @@ button {
     width: calc(100vw - 24px) !important;
     max-width: calc(100vw - 24px);
     margin: 5vh auto;
+    /* 桌面 32px 内边距在手机上吃掉近 1/5 屏宽，收到 18px 给正文让位 */
+    padding: 20px 18px;
   }
 
   .el-dialog.el-dialog .el-dialog__body {
@@ -4055,5 +4067,47 @@ button {
 
   .recipe-card .wd-meal-kcal {
     white-space: nowrap;
+  }
+
+  /* ============ 报告卡：手机端重排（桌面保持 4 列竖向） ============ */
+  /* 卡片内边距收窄，把宽度让给微量网格 */
+  .report-card .rc-head {
+    padding: 14px 14px;
+  }
+
+  .report-card .rc-body {
+    padding: 0 14px 16px;
+  }
+
+  /* 关键微量：4 列 → 2 列竖排。横排会把文字挤到 85px，维生素B2（核黄素）这类
+     名称会被拆行；两列竖排每格约 145px，名称和数值都能完整显示 */
+  .rp-micro-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px 12px;
+    text-align: center;
+  }
+
+  .rp-micro-name {
+    line-height: 1.4;
+  }
+
+  /* 分区标题已注明「完整天」，窄屏省掉每项前缀，数值 + 参考量一行放下 */
+  .rp-micro-prefix {
+    display: none;
+  }
+
+  /* 7 项时最后一项独占整行并居中，避免右下角留一块突兀的空白 */
+  .rp-micro-grid .rp-micro:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    justify-self: center;
+    width: calc(50% - 6px);
+  }
+
+  .rp-micro-notes {
+    font-size: 11px;
+  }
+
+  .rp-micro-notes li + li {
+    margin-top: 4px;
   }
 }
