@@ -51,7 +51,8 @@ bash deploy/update.sh
 ```
 
 检查项：源目录、compose、git HEAD、容器、API、前端、SSH 443/22、可选 `HTTPS_URL`、schema、备份、磁盘。
-- 失败时推送失败项；**从失败恢复到正常时推送一次「已恢复」**（状态文件 `/home/ubuntu/diet-health-state`）。
+- 失败时推送失败项；**失败告警默认最多每小时一次**（`FAIL_ALERT_INTERVAL_SECONDS`，默认 3600 秒；未到间隔只写日志）。
+- **从失败恢复到正常时推送一次「已恢复」**（状态文件 `/home/ubuntu/diet-health-state`）；恢复后再次失败会立即告警（时间戳清空）。
 
 失败告警（可选，`ALERT_FORMAT` 支持 `wecom` / `dingtalk` / `feishu` / `slack` / `generic`）：
 

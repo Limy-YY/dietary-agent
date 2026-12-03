@@ -17,6 +17,8 @@ DISK_MAX_PCT="${DISK_MAX_PCT:-90}"
 ALERT_WEBHOOK="${ALERT_WEBHOOK:-}"
 ALERT_FORMAT="${ALERT_FORMAT:-generic}"
 STATE_FILE="${STATE_FILE:-/home/ubuntu/diet-health-state}"
+FAIL_ALERT_INTERVAL_SECONDS="${FAIL_ALERT_INTERVAL_SECONDS:-3600}"
+STAMP_FILE="${STAMP_FILE:-/home/ubuntu/diet-health-last-alert}"
 
 fail=0
 failures=()
@@ -124,13 +126,24 @@ prev="$(cat "$STATE_FILE" 2>/dev/null || true)"
 if [ "$fail" -ne 0 ]; then
   echo "[health] FAILED"
   msg="[膳宝] 健康检查失败 $(hostname) $(date '+%F %T')"$'\n'"$(printf '%s\n' "${failures[@]}")"
-  send_alert "$msg"
   printf '%s\n' "$msg" > "$STATE_FILE"
+  if [ -n "$ALERT_WEBHOOK" ]; then
+    now="$(date +%s)"
+    last="$(cat "$STAMP_FILE" 2>/dev/null || echo 0)"
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    if [ $((now - last)) -ge "$FAIL_ALERT_INTERVAL_SECONDS" ]; then
+      send_alert "$msg"
+      printf '%s\n' "$now" > "$STAMP_FILE"
+    else
+      echo "[health] ALERT SUPPRESSED (last sent $((now - last))s ago, interval ${FAIL_ALERT_INTERVAL_SECONDS}s)"
+    fi
+  fi
   exit 1
 fi
 if [ -n "$prev" ] && [ "$prev" != "OK" ]; then
   echo "[health] RECOVERED"
   send_alert "[膳宝] 健康检查已恢复 $(hostname) $(date '+%F %T')"$'\n'"此前失败项："$'\n'"$prev"
+  rm -f "$STAMP_FILE"
 fi
 printf 'OK\n' > "$STATE_FILE"
 echo "[health] OK"
