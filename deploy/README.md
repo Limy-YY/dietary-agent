@@ -11,12 +11,21 @@
 - `restore-drill.sh`：把备份恢复进临时库做演练，不影响生产。
 - `check-env.sh`：检查 `deploy/.env` 必填键；本地有 `backend/.env`/`agent/.env` 时对比相关键（不打印值）。
 - `check-schema.sh`：检查关键表/列/向量 backlog；缺表/列时非零退出。
-- `healthcheck.sh`：检查源目录、compose、git HEAD、容器健康、API、schema、备份新鲜度、磁盘；适合 cron。
+- `migrate.sh`：迁移清单检查/应用（`database/migrations.manifest`）；`--check` 待执行则退出 1，`--apply` 先备份再应用并登记。
+- `healthcheck.sh`：检查源目录、compose、git HEAD、容器健康、API、前端、SSH 443/22、schema、备份新鲜度、磁盘；适合 cron。
 - `update.sh`：一键更新（环境检查 → git pull → 构建 → 启动 → 打 SHA tag → 健康/schema 检查）。
 - `rollback.sh <sha>`：把 backend/agent/frontend 回滚到已构建的某个 commit tag（数据库 schema 不回滚）。
 - `recover.sh`：源码目录丢失/损坏时，从裸仓库重建（保留 `.env`/backups）；建议另存一份到仓库外。
 
 运行期文件 `.env`、`backups/`、`.deployed-sha` 已在 `deploy/.gitignore` 中忽略。
+
+## 数据库迁移
+
+- `database/migrations.manifest`：迁移清单（`migration_id|sql_file|check_sql|description`）。
+- `bash deploy/migrate.sh --check`：检查；有待执行退出 1。
+- `bash deploy/migrate.sh --apply`：先备份，再按清单应用 SQL 并登记到 `audit.schema_migration`。
+- `update.sh` 在构建前执行 `--check`，有待执行会中止；`check-schema.sh` / `healthcheck.sh` 也会检查。
+- 新增 schema 变更：SQL 放 `database/`，在 manifest 加一行，然后 `--apply`。
 
 ## 日常更新
 
@@ -29,9 +38,10 @@ bash deploy/update.sh
 
 1. `check-env.sh` 校验密钥；
 2. `git pull --ff-only`；
-3. `docker compose build` + `up -d`；
-4. 给 backend/agent/frontend 打 `<git sha>` tag，并写 `deploy/.deployed-sha`；
-5. 等 `/api/health` 变 `ok`，再跑 `check-schema.sh`。
+3. `migrate.sh --check`，有待执行迁移则中止（先 `migrate.sh --apply`）；
+4. `docker compose build` + `up -d`；
+5. 给 backend/agent/frontend 打 `<git sha>` tag，并写 `deploy/.deployed-sha`；
+6. 等 `/api/health` 变 `ok`，再跑 `check-schema.sh`。
 
 ## 健康检查（cron）
 

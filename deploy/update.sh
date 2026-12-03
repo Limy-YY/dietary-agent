@@ -14,6 +14,12 @@ git pull --ff-only
 SHA="$(git rev-parse --short HEAD)"
 echo "[update] 目标提交 $SHA"
 
+echo "[update] 迁移检查"
+if ! bash "$SCRIPT_DIR/migrate.sh" --check; then
+  echo "[update] 有待执行迁移；先运行: bash $SCRIPT_DIR/migrate.sh --apply（会先备份）" >&2
+  exit 1
+fi
+
 cd "$SCRIPT_DIR"
 echo "[update] 构建镜像"
 docker compose build

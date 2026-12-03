@@ -34,6 +34,12 @@ fi
 echo "[check-schema] 最近迁移记录："
 psql_q "SELECT migration_id FROM audit.schema_migration ORDER BY applied_at DESC NULLS LAST LIMIT 5;" | sed 's/^/  - /'
 
+echo "[check-schema] 迁移清单检查"
+if ! bash "$SCRIPT_DIR/migrate.sh" --check; then
+  echo "[check-schema] FAIL 有待执行迁移" >&2
+  fail=1
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "[check-schema] FAILED（新表/列缺失时，请手动执行对应 database/NN_*.sql；initdb 只在空数据卷执行）" >&2
   exit 1
