@@ -51,6 +51,12 @@ DEEPSEEK_API_KEY: str = _env("DEEPSEEK_API_KEY", "")
 DEEPSEEK_MODEL: str = _env("DEEPSEEK_MODEL", "deepseek-v4-flash")
 DEEPSEEK_BASE_URL: str = _env("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 
+# ---- 叙事流超时（防止 LLM 长尾/挂起阻塞结构化卡片下发）----
+# 首个正文 token 的等待预算：超时即用 narration.fallback 兜底并继续下发 blocks。
+NARRATION_FIRST_TOKEN_TIMEOUT_S: float = float(_env("NARRATION_FIRST_TOKEN_TIMEOUT_S", "6.0"))
+# 整段叙事的硬预算：超时截断正文，照常下发 suffix / blocks / done。
+NARRATION_MAX_S: float = float(_env("NARRATION_MAX_S", "30.0"))
+
 # ---- 快捷追问（LLM 动态生成；失败/超时回落规则表）----
 FOLLOWUP_LLM_ENABLED: bool = _env_bool("FOLLOWUP_LLM_ENABLED", True)
 FOLLOWUP_TIMEOUT_S: float = float(_env("FOLLOWUP_TIMEOUT_S", "2.0"))          # 正文结束后等待预算

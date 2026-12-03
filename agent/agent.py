@@ -388,6 +388,9 @@ def stream_reply(narration: dict) -> "Iterator[str]":
             messages=narration["messages"],
             temperature=narration.get("temperature", 0.4),
             stream=True,
+            # 与 main.py 的叙事硬预算一致：SDK 请求本身也要有超时，
+            # 否则消费者已 abandon、后台线程仍可能长时间挂在网络读上。
+            timeout=config.NARRATION_MAX_S,
         )
         for chunk in stream:
             delta = ""

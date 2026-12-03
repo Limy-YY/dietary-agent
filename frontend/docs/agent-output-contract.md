@@ -48,6 +48,7 @@
 约束：
 
 - 一次对话可下发多个 `artifact`；`done` 必发且只发一次。
+- 生成类回复的 `artifact` 可能在正文流结束前到达：Agent 在首个正文 token（或首 token 超时的 fallback）后即下发餐卡/报告，剩余正文继续流式。前端收到即渲染，不要假设所有正文先于 `artifact`；餐卡出现在首个气泡之后、正文末尾之前属正常时序（IMP-107）。
 - 前端**只认这五类 artifact type**（`meal_card` / `shopping_list` / `current_plan` / `nutrition_report` / `quick_actions`）；未知 type 进入 `{type:'unknown', raw_type, payload}` 兜底，按纯文本/原始 JSON 提示，不白屏。
 - 流式文本按服务端切片到达，前端自行拼接，不做二次切分。
 
@@ -289,6 +290,6 @@
 |---|---|
 | `npm run build` | 产物构建（0 error） |
 | `npm run e2e` | 15 项：health / 1002 / profile / SSE 四事件 / 换候选 / 固定 / 清单 / 报告 1004+analysis / 分页 / 单餐 / 生成可选参数 / 档案重算 / 1001 / 2005 |
-| `npm run e2e:ui` | 19 项：空态 → 生成 → 换候选 → 食谱弹窗 → 确认 → 四面板 → 周视图 / 单餐 / 症状边界 / 报告同步 / 档案查看；截图输出 `docs/screenshots/` |
+| `npm run e2e:ui` | 21 项：空态 → 生成 → 换候选 → 食谱弹窗 → 确认 → 四面板 → 解释分节 / 周视图 / 单餐 / 症状边界 / 报告同步 / 档案查看；真实后端下优先用 `E2E_TOKEN`，无 token 时自建游客+最小档案；截图输出 `docs/screenshots/` |
 
 > 与团队契约冲突时，以团队《Agent 输出契约 v1.2-r2》原文为准；本文件只描述前端消费方式，不新增字段。

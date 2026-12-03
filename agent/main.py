@@ -193,30 +193,70 @@ async def _stream(req: AgentChatRequest):
             yield _sse("message", {"sources": sources})
 
         # 正文先行：narration 走真 token 流（LLM stream=True），否则整段下发固定文本。
-        # 先说话、再落卡，避免「静默蹦卡」的突兀感（对齐主流客户端：文字先导，产物随后淡入）。
+        # 结构化 block 不再等整段叙事结束：首个正文 token 到达即下发餐卡/报告，剩余正文继续流式。
+        # 否则 LLM 长尾（或挂起）会让确定性产物迟迟不出现，真实后端下表现为「一直停在正在生成」。
         # silent：静默按钮动作直接跳过叙事（前端已丢弃正文），落卡 + done 即可。
         text_parts: list[str] = []
         narration = result.get("narration")
+        blocks = result.get("blocks") or []
+        blocks_emitted = False
+
+        def _blocks_frame() -> str | None:
+            nonlocal blocks_emitted
+            if not blocks or blocks_emitted:
+                return None
+            blocks_emitted = True
+            return _sse("message", {"meta": {"blocks": blocks}, "conversation_id": conv_id})
+
         if narration is not None and not req.silent:
             # 工具已跑完，进入「组织回复」阶段：覆盖最后一条工具状态，填补 LLM 首 token 前的空档
             yield _sse("status", {"stage": "正在整理回复"})
             token_q: asyncio.Queue[str | None] = asyncio.Queue()
+            abandoned = threading.Event()
 
             def _run_stream() -> None:
                 try:
                     # P2：流式剥离模型可能输出的 HTML 标签，前端与落库都拿到干净正文
                     for tok in html_guard.strip_html_stream(agent.stream_reply(narration)):
+                        if abandoned.is_set():
+                            break
                         loop.call_soon_threadsafe(token_q.put_nowait, tok)
                 finally:
-                    loop.call_soon_threadsafe(token_q.put_nowait, None)
+                    if not abandoned.is_set():
+                        try:
+                            loop.call_soon_threadsafe(token_q.put_nowait, None)
+                        except RuntimeError:
+                            pass
 
             threading.Thread(target=_run_stream, daemon=True).start()
+            started = time.monotonic()
+            first_token = True
             while True:
-                tok = await token_q.get()
+                budget = config.NARRATION_MAX_S - (time.monotonic() - started)
+                if budget <= 0:
+                    abandoned.set()
+                    break
+                wait = min(budget, config.NARRATION_FIRST_TOKEN_TIMEOUT_S) if first_token else budget
+                try:
+                    tok = await asyncio.wait_for(token_q.get(), timeout=wait)
+                except asyncio.TimeoutError:
+                    abandoned.set()
+                    break
                 if tok is None:
                     break
+                if first_token:
+                    first_token = False
+                    frame = _blocks_frame()
+                    if frame:
+                        yield frame
                 text_parts.append(tok)
                 yield _sse("message", {"delta": tok})
+
+            if not text_parts and narration.get("fallback"):
+                # LLM 首 token 超时 / 空流：用确定性 fallback 兜底，保证正文非空
+                fallback = narration["fallback"]
+                text_parts.append(fallback)
+                yield _sse("message", {"delta": fallback})
 
             suffix = html_guard.strip_html_tags(result.get("suffix") or "")
             if suffix:
@@ -242,10 +282,10 @@ async def _stream(req: AgentChatRequest):
             except Exception:  # noqa: BLE001
                 logger.exception("引用摘录匹配失败，保留 fallback sources")
 
-        # 结构化 block 随后落（后端 chat.py 归一成 artifact；前端卡片淡入）
-        blocks = result.get("blocks") or []
-        if blocks:
-            yield _sse("message", {"meta": {"blocks": blocks}, "conversation_id": conv_id})
+        # 结构化 block：叙事路径已在首个 token 后下发；无叙事/静默/首 token 超时在此补发
+        frame = _blocks_frame()
+        if frame:
+            yield frame
 
         suggestions = await _resolve_suggestions(suggestion_task, result)
         agent.remember_suggestions(req.user_id, conv_id, suggestions)

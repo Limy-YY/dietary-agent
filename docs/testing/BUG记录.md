@@ -882,7 +882,7 @@
   3. 新增 [ExplainSections.vue](github仓库/frontend/src/components/chat/ExplainSections.vue)：按 `title` / `points[]` 渲染，逐节折叠、`#` 锚点；[ChatMessage.vue](github仓库/frontend/src/components/chat/ChatMessage.vue) 在正文下渲染，与 `RendererHost` 餐卡并存；[ChatPane.vue](github仓库/frontend/src/components/chat/ChatPane.vue) 滚动观察加入 `sections.length`，流末到达即跟随滚动；
   4. 契约改为「可选事件字段，但一旦非空必须渲染」；IMP-021 台账同步更新。
 - **验证（2026-12-02 真实浏览器）**：游客建档 →「今天吃什么三餐」→「为什么这样搭配」，页面渲染 3 节 / 9 条要点；折叠/展开正常，锚点 hash `#sec-msg_...-0`；`structured_output.sections` 落库 3 节；刷新后从历史还原 3 节；`npm run build` 通过。
-- **测试复验（2026-12-03，基线 master `cbd4a14`，修复 `a3dda30`）**：测试岗逐条复验四条建议均落地；同一 `grep -rn "sections" frontend/src` 由 0 处变为 16 处（6 个文件）；历史回看已补（`stores/chat.js:58` 从 `item.sections || item.structured_output.sections` 经 `normalizeSections` 还原）；`normalizeSections` 单测覆盖空节丢弃、纯字符串节、`{text}` 元素、非数组降级、`undefined/[]` 输入；`npm run build` 通过；锚点 id `sec-${messageId}-${i}` 在多轮对话中不冲突（`ChatMessage` 已传 `:message-id="message.id"`）。ui-smoke 的分节断言已加；完整脚本在真实后端下首个生成步骤易超时（25s / 60s 均复现），测试岗与我方均未实跑该断言，本条以真实浏览器验收为准。
+- **测试复验（2026-12-03，基线 master `cbd4a14`，修复 `a3dda30`）**：测试岗逐条复验四条建议均落地；同一 `grep -rn "sections" frontend/src` 由 0 处变为 16 处（6 个文件）；历史回看已补（`stores/chat.js:58` 从 `item.sections || item.structured_output.sections` 经 `normalizeSections` 还原）；`normalizeSections` 单测覆盖空节丢弃、纯字符串节、`{text}` 元素、非数组降级、`undefined/[]` 输入；`npm run build` 通过；锚点 id `sec-${messageId}-${i}` 在多轮对话中不冲突（`ChatMessage` 已传 `:message-id="message.id"`）。ui-smoke 的分节断言已加，并已在真实后端下随完整脚本跑通（2026-12-03，21/21）；脚本稳定性修复见 IMP-107。
 - **口径补充**：A10/A12 这类跨层字段，验收必须落到「页面上看得见」，不能停在「`done` 里有值」；`sources` 当初也补过渲染层，本次 `sections` 是同型反例。
 - **关联**：BUG-057（透传/落库已修，渲染层由本条承接）、IMP-021。
 

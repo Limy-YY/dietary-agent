@@ -53,6 +53,82 @@ class MainStreamTests(unittest.TestCase):
                          "异常后最后一帧必须是 done，否则直连客户端挂起")
         self.assertEqual(events[-1][1].get("finish_reason"), "error")
 
+    def test_artifact_emitted_before_narration_finishes(self):
+        """生成类回复：餐卡应在首个正文 token 后下发，不等整段 LLM 叙事结束。
+
+        ui-smoke 在真实后端下曾卡在「正在生成配餐方案」：blocks 原先在叙事流
+        完全结束后才下发，LLM 一慢/一挂，前端就一直看不到餐卡。
+        """
+        result = {
+            "narration": {"messages": [{"role": "user", "content": "方案数据"}],
+                          "temperature": 0.6, "fallback": ""},
+            "blocks": [{"type": "meal_card", "meal_plan_id": 101}],
+            "suggestions": [],
+            "_suggestions_context": {
+                "turn": {"kind": "plan_day", "has_profile": True, "has_plan": False},
+                "prev_suggestions": [],
+            },
+        }
+
+        def slow_stream(narration):
+            yield "第一段"
+            time.sleep(0.3)
+            yield "第二段"
+
+        with patch.object(agent_module, "run", return_value=result), \
+             patch.object(agent_module, "stream_reply", side_effect=slow_stream), \
+             patch.object(agent_module, "build_suggestions", return_value=[]):
+            req = agent_main.AgentChatRequest(user_id="u1", message="生成一日三餐")
+            events = _parse_sse(asyncio.run(_drive(req)))
+
+        block_indexes = [
+            i for i, (event, data) in enumerate(events)
+            if event == "message" and (data.get("meta") or {}).get("blocks")
+        ]
+        deltas = [(i, data.get("delta")) for i, (event, data) in enumerate(events)
+                  if event == "message" and data.get("delta")]
+        self.assertEqual(len(block_indexes), 1)
+        second = next(i for i, delta in deltas if delta == "第二段")
+        self.assertLess(block_indexes[0], second, "餐卡应在整段叙事结束前下发")
+
+    def test_narration_timeout_emits_artifact_and_done(self):
+        """LLM 首 token 超时：用确定性 fallback 收尾，餐卡与 done 仍要下发。"""
+        result = {
+            "narration": {"messages": [{"role": "user", "content": "方案数据"}],
+                          "temperature": 0.6, "fallback": "兜底正文"},
+            "blocks": [{"type": "meal_card", "meal_plan_id": 102}],
+            "suggestions": [],
+            "_suggestions_context": {
+                "turn": {"kind": "plan_day", "has_profile": True, "has_plan": False},
+                "prev_suggestions": [],
+            },
+        }
+
+        def blocked_stream(narration):
+            time.sleep(0.5)
+            yield "迟到的正文"
+
+        with patch.object(agent_module, "run", return_value=result), \
+             patch.object(agent_module, "stream_reply", side_effect=blocked_stream), \
+             patch.object(agent_module, "build_suggestions", return_value=[]), \
+             patch.object(agent_main.config, "NARRATION_FIRST_TOKEN_TIMEOUT_S", 0.05), \
+             patch.object(agent_main.config, "NARRATION_MAX_S", 0.15):
+            started = time.monotonic()
+            req = agent_main.AgentChatRequest(user_id="u1", message="生成一日三餐")
+            events = _parse_sse(asyncio.run(_drive(req)))
+            elapsed = time.monotonic() - started
+
+        self.assertLess(elapsed, 0.4, "超时后应立即收尾，不能等 LLM")
+        self.assertTrue(
+            any(event == "message" and (data.get("meta") or {}).get("blocks")
+                for event, data in events),
+            "超时也必须下发餐卡",
+        )
+        self.assertEqual(events[-1][0], "done")
+        self.assertEqual(events[-1][1].get("finish_reason"), "stop")
+        text = "".join(data.get("delta", "") for event, data in events if event == "message")
+        self.assertIn("兜底正文", text)
+
 
 def _followup_result(fallback=None, blocks=None):
     return {

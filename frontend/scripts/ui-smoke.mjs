@@ -49,33 +49,75 @@ async function shot(name) {
 }
 
 async function say(text) {
-  // 上一轮 SSE 还没结束时 store 会拒绝新消息，先等打字点消失
-  await page.waitForFunction(() => !document.querySelector('.typing'), null, { timeout: 15000 })
+  // 上一轮 SSE 还没结束时 store 会拒绝新消息：以「停止生成」按钮为准，
+  // .typing 在正文开始后就消失，不能代表发送已结束。
+  await page.waitForFunction(
+    () => !document.querySelector('.send-btn[title="停止生成"]'),
+    null,
+    { timeout: 90000 }
+  )
   const before = await page.locator('.msg.ai').count()
   const ta = page.locator('textarea').first()
   await ta.click()
   await ta.fill(text)
   await page.keyboard.press('Enter')
-  await page.waitForFunction((n) => document.querySelectorAll('.msg.ai').length > n, before, { timeout: 15000 })
+  await page.waitForFunction((n) => document.querySelectorAll('.msg.ai').length > n, before, { timeout: 30000 })
+  // 等本轮真正结束再进入下一步，避免下一步在 sending=true 时被 store 拒绝
+  await page.waitForFunction(
+    () => !document.querySelector('.send-btn[title="停止生成"]'),
+    null,
+    { timeout: 120000 }
+  )
 }
 
 try {
   console.log(`\nUI 冒烟 · ${BASE}\n`)
 
-  /* 登录：拿游客 token 并种到 localStorage，避免被路由守卫挡到 /login */
-  let authToken = 'demo-jwt-token'
-  try {
-    const r = await page.request.post(`${BASE}/api/auth/guest`, { data: {} })
-    const body = await r.json()
-    if (body?.code === 0 && body.data?.token) authToken = body.data.token
-  } catch (e) {
-    /* 后端不可达时退回演示 token */
+  /* 登录：真实后端优先用 E2E_TOKEN（需已建档账号）；否则拿游客 token 并补最小档案。
+     原实现无条件新建游客会把 E2E_TOKEN 覆盖掉，真实后端下首步被 clarify 拦下，
+     表现为「等不到餐卡」而不是接口报错。 */
+  let authToken = process.env.E2E_TOKEN || ''
+  if (!authToken) {
+    try {
+      const r = await page.request.post(`${BASE}/api/auth/guest`, { data: {} })
+      const body = await r.json()
+      if (body?.code === 0 && body.data?.token) authToken = body.data.token
+    } catch (e) {
+      /* 后端不可达时退回演示 token */
+    }
   }
+  if (!authToken) authToken = 'demo-jwt-token'
   await page.addInitScript((t) => {
     try {
       localStorage.setItem('sz_token', t)
     } catch (e) {}
   }, authToken)
+
+  /* 真实后端：游客默认无档案，先补一份最小档案，避免「生成一日三餐」被后端 clarify 拦下。
+     有档案时跳过，不覆盖既有账号的数据。 */
+  try {
+    const headers = { Authorization: `Bearer ${authToken}` }
+    const current = await page.request.get(`${BASE}/api/profile`, { headers })
+    const currentBody = await current.json().catch(() => ({}))
+    if (current.status() === 404 || currentBody?.code === 1004) {
+      await page.request.put(`${BASE}/api/profile`, {
+        headers,
+        data: {
+          name: '冒烟验收',
+          gender: '女',
+          age: 28,
+          height_cm: 163,
+          weight_kg: 55,
+          goal_code: 'maintain',
+          activity_level: '轻度活动',
+          conditions: {},
+          allergies: []
+        }
+      })
+    }
+  } catch (e) {
+    /* mock 后端可能没有 /profile；忽略 */
+  }
 
   /* 清 mock 状态，保证空态可复现（仅 mock 有该接口） */
   await page.request.post(`${BASE}/api/__reset`, {
@@ -116,8 +158,10 @@ try {
 
   /* 1. 底部快捷 chip → SSE 生成今日餐卡 */
   await page.locator('.preset-chips-wrap .chip').first().click()
-  await page.waitForSelector('.meal-row', { timeout: 25000 })
-  await page.waitForSelector('.recipe-card .card-sub', { timeout: 25000 })
+  // 规则引擎生成本身受 DB 负载影响；Agent 调后端生成接口的超时是 120s，
+  // 首位餐卡的等待必须覆盖它，否则会把「后端生成慢」误报成前端渲染失败。
+  await page.waitForSelector('.meal-row', { timeout: 150000 })
+  await page.waitForSelector('.recipe-card .card-sub', { timeout: 60000 })
   const mealRows = await page.locator('.meal-row').count()
   ok('对话 → 今日餐卡', `${mealRows} 行餐次`)
   await page.waitForTimeout(1500)
@@ -137,7 +181,7 @@ try {
       return dish && dish.textContent.trim() !== prev
     },
     before,
-    { timeout: 25000 }
+    { timeout: 60000 }
   )
   const after = await page.locator('.recipe-card').last().locator('.meal-row').nth(1).locator('.meal-dish').innerText()
   ok('换候选 → 午餐菜品变化', before.slice(0, 16) + '… → ' + after.slice(0, 16) + '…')
@@ -183,7 +227,7 @@ try {
   // 空态 CTA 已从「生成本方案膳食报告」改为「生成周膳食报告」（ReportPanel 改版），按现文案例匹配
   await page.locator('.tool-panel .es-action', { hasText: '生成周膳食报告' }).click()
   // 报告面板改为「存档列表 + 详情弹窗」：生成后 week 存档落进列表，点开看宏量/趋势/微量/完整度
-  await page.waitForSelector('.tool-panel .report-archive-item', { timeout: 25000 })
+  await page.waitForSelector('.tool-panel .report-archive-item', { timeout: 60000 })
   const archiveCount = await page.locator('.tool-panel .report-archive-item').count()
   const firstBadge = await page.locator('.tool-panel .report-archive-item .ra-badge').first().innerText()
   if (!archiveCount) throw new Error('报告存档列表为空')
@@ -192,7 +236,12 @@ try {
   await page.waitForSelector('.report-detail-modal .rp-trend', { timeout: 10000 })
   const trendBars = await page.locator('.report-detail-modal .rp-trend .rp-bar').count()
   if (!trendBars) throw new Error('报告详情未渲染每日热量趋势条')
-  await page.waitForSelector('.report-detail-modal .rc-quality', { timeout: 10000 })
+  // 数据口径默认收起：有入口就先展开，再断言详情区（无口径内容时跳过）
+  const qualityToggle = page.locator('.report-detail-modal .rc-foot-toggle')
+  if (await qualityToggle.count()) {
+    await qualityToggle.first().click()
+    await page.waitForSelector('.report-detail-modal .rc-quality', { timeout: 10000 })
+  }
   await page.waitForTimeout(400)
   ok('面板 · 膳食报告存档（列表 → 详情：宏量 + 趋势 + 微量 + 完整度）', `${archiveCount} 份 · 首条「${firstBadge}」· 趋势 ${trendBars} 天`)
   await shot('07-panel-report.png')
@@ -228,7 +277,7 @@ try {
 
   /* 5. 周视图 / 单餐 / 就医提示 */
   await say('排一周食谱')
-  await page.waitForSelector('.week-list .week-day', { timeout: 25000 })
+  await page.waitForSelector('.week-list .week-day', { timeout: 60000 })
   const weekDays = await page.locator('.week-list .week-day').count()
   await page.locator('.week-list .week-day').first().click()
   await page.waitForTimeout(600)
@@ -236,7 +285,7 @@ try {
   await shot('10-week-plan.png')
 
   await say('推荐一餐搭配')
-  await page.waitForSelector('.cand-list .cand', { timeout: 25000 })
+  await page.waitForSelector('.cand-list .cand', { timeout: 60000 })
   const candCount = await page.locator('.cand-list .cand').count()
   await page.waitForTimeout(500)
   ok('单餐视图：多候选卡', `${candCount} 个候选`)
@@ -244,14 +293,20 @@ try {
 
   await say('最近总乏力掉发，缺什么营养')
   await page.waitForTimeout(1200)
-  const aiText = await page.locator('.msg.ai').last().innerText()
-  if (!aiText.includes('就医')) throw new Error('症状咨询没有给出就医边界')
+  const symptomMsg = page.locator('.msg.ai').last()
+  const aiText = await symptomMsg.innerText()
+  // 医疗边界可能是正文里的「就医」，也可能是后端确定性下发的免责脚注；
+  // 两者至少出现一个，不能依赖 LLM 每次都写同一句话。
+  const hasDisclaimer = (await symptomMsg.locator('.msg-disclaimer').count()) > 0
+  if (!/就医|不构成诊断|仅供参考|不替代/.test(aiText) && !hasDisclaimer) {
+    throw new Error(`症状咨询缺少就医边界：${aiText.slice(0, 300).replace(/\n/g, ' ')}`)
+  }
   ok('症状咨询：给出就医边界（v1.2 无 medical_hint artifact）')
   await shot('12-medical-hint.png')
 
   /* 5.1 对话里生成报告 → 右侧「膳食报告」面板必须能回看（不再是空态） */
   await say('生成周膳食报告')
-  await page.waitForSelector('.report-card', { timeout: 25000 })
+  await page.waitForSelector('.report-card', { timeout: 60000 })
   const chatReportMeta = await page.locator('.report-card .rc-meta').last().innerText()
   if (!/\d{4}-\d{2}-\d{2}/.test(chatReportMeta)) throw new Error(`对话内报告卡缺日期区间：${chatReportMeta}`)
   ok('对话内报告卡带日期区间与餐数', chatReportMeta.replace(/\n/g, ' '))
@@ -264,9 +319,10 @@ try {
   await page.locator('.tool-panel .report-archive-item').first().click()
   await page.waitForSelector('.report-detail-modal .rp-trend', { timeout: 10000 })
   const panelTrendBars = await page.locator('.report-detail-modal .rp-trend .rp-bar').count()
-  const panelQuality = await page.locator('.report-detail-modal .rc-quality').innerText()
+  const panelSummary = await page.locator('.report-detail-modal .rc-summary').innerText()
   if (!panelTrendBars) throw new Error('存档回看的报告没有趋势条')
-  if (!/已知\s*3\s*餐/.test(panelQuality)) throw new Error(`报告完整度与实际餐数不符：${panelQuality.replace(/\n/g, ' ')}`)
+  // 以报告头的「记录 N 餐」为准；旧的「已知 3 餐」文案已改版，且属于 .rc-quality 展开区
+  if (!/记录\s*3\s*餐/.test(panelSummary)) throw new Error(`报告完整度与实际餐数不符：${panelSummary.replace(/\n/g, ' ')}`)
   await page.waitForTimeout(500)
   ok('对话生成报告 → 存档可回看且详情完整', `${archiveTitle} · 趋势 ${panelTrendBars} 天`)
   await shot('14-report-panel-after-gen.png')
