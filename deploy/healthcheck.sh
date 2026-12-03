@@ -74,21 +74,21 @@ else
   bad "API 健康检查失败: ${body:-no response}"
 fi
 
-root_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 "$APP_URL/" 2>/dev/null || echo 000)"
+root_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 "$APP_URL/" 2>/dev/null)" || root_code=000
 if [ "$root_code" = "200" ]; then
   ok "前端 $APP_URL/"
 else
-  bad "前端 HTTP $root_code"
+  bad "前端 HTTP ${root_code:-000}"
 fi
 
 check_tcp "SSH 443" 443
 check_tcp "SSH 22" 22
 if [ -n "$HTTPS_URL" ]; then
-  https_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$HTTPS_URL" 2>/dev/null || echo 000)"
+  https_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$HTTPS_URL" 2>/dev/null)" || https_code=000
   if [ "$https_code" = "200" ]; then
     ok "HTTPS $HTTPS_URL"
   else
-    bad "HTTPS HTTP $https_code"
+    bad "HTTPS HTTP ${https_code:-000}"
   fi
 fi
 
