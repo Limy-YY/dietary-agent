@@ -39,7 +39,29 @@ bash deploy/update.sh
 */15 * * * * /usr/bin/bash /home/ubuntu/diet-agent-git/deploy/healthcheck.sh >> /home/ubuntu/diet-health.log 2>&1
 ```
 
-失败时脚本非零退出；可设 `ALERT_WEBHOOK` 推送失败通知。
+检查项：源目录、compose、git HEAD、容器、API、前端、SSH 443/22、可选 `HTTPS_URL`、schema、备份、磁盘。
+
+失败告警（可选，`ALERT_FORMAT` 支持 `wecom` / `dingtalk` / `feishu` / `slack` / `generic`）：
+
+```bash
+ALERT_WEBHOOK='https://qyapi.weixin.qq.com/...' ALERT_FORMAT=wecom bash deploy/healthcheck.sh
+ALERT_WEBHOOK='https://open.feishu.cn/...' ALERT_FORMAT=feishu bash deploy/healthcheck.sh
+ALERT_WEBHOOK='https://hooks.slack.com/...' ALERT_FORMAT=slack bash deploy/healthcheck.sh
+```
+
+cron 里直接带环境变量：
+
+```cron
+*/15 * * * * ALERT_WEBHOOK='https://...' ALERT_FORMAT=wecom /usr/bin/bash /home/ubuntu/diet-agent-git/deploy/healthcheck.sh >> /home/ubuntu/diet-health.log 2>&1
+```
+
+## SSH 加固
+
+- 管理端口：**443**（22 保留备用）；仅密钥登录。
+- 禁用密码登录：`/etc/ssh/sshd_config.d/99-hardening.conf`（`PasswordAuthentication no`、`KbdInteractiveAuthentication no`）。
+- fail2ban：`[sshd] port=22,443`，5 次失败封 1 小时。
+- 云安全组：443 来源尽量限制到管理 IP；若 IP 会变，至少保证「仅密钥 + fail2ban」。
+- **未来 HTTPS 用 443 时**，把 SSH 换到其他端口（如 2222）并放行安全组，再上 Caddy/Cloudflare。
 
 ## 回滚
 

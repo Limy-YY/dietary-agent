@@ -1,20 +1,52 @@
 #!/usr/bin/env bash
-# 部署健康检查：源目录 / compose / git / 容器 / API / schema / 备份 / 磁盘。
+# 部署健康检查：源目录 / compose / git / 容器 / API / 前端 / SSH / HTTPS / schema / 备份 / 磁盘。
 # 供 cron 调用：*/15 * * * * .../healthcheck.sh >> /home/ubuntu/diet-health.log 2>&1
+#
+# 告警（可选）：
+#   ALERT_WEBHOOK='https://...' ALERT_FORMAT=wecom|dingtalk|feishu|slack|generic bash healthcheck.sh
+# 各格式只发失败项，不打印密钥。
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 APP_URL="${APP_URL:-http://127.0.0.1:8080}"
+HTTPS_URL="${HTTPS_URL:-}"
 BACKUP_DIR="${BACKUP_DIR:-/home/ubuntu/diet-backups}"
 MAX_BACKUP_AGE_HOURS="${MAX_BACKUP_AGE_HOURS:-26}"
 DISK_MAX_PCT="${DISK_MAX_PCT:-90}"
 ALERT_WEBHOOK="${ALERT_WEBHOOK:-}"
+ALERT_FORMAT="${ALERT_FORMAT:-generic}"
 
 fail=0
+failures=()
 ok() { echo "[health] OK   $*"; }
-bad() { echo "[health] FAIL $*" >&2; fail=1; }
+bad() { local msg="$*"; echo "[health] FAIL $msg" >&2; failures+=("$msg"); fail=1; }
 warn() { echo "[health] WARN $*"; }
+
+check_tcp() { # name port
+  if timeout 3 bash -c "</dev/tcp/127.0.0.1/$2" 2>/dev/null; then
+    ok "$1 端口 $2"
+  else
+    bad "$1 端口 $2 不可达"
+  fi
+}
+
+send_alert() {
+  [ -n "$ALERT_WEBHOOK" ] || return 0
+  local text="$1" payload
+  case "$ALERT_FORMAT" in
+    wecom|dingtalk)
+      payload="$(python3 -c 'import json,sys; print(json.dumps({"msgtype":"text","text":{"content":sys.argv[1]}}, ensure_ascii=False))' "$text")"
+      ;;
+    feishu)
+      payload="$(python3 -c 'import json,sys; print(json.dumps({"msg_type":"text","content":{"text":sys.argv[1]}}, ensure_ascii=False))' "$text")"
+      ;;
+    *)
+      payload="$(python3 -c 'import json,sys; print(json.dumps({"text":sys.argv[1]}, ensure_ascii=False))' "$text")"
+      ;;
+  esac
+  curl -fsS --max-time 8 -X POST -H 'Content-Type: application/json' -d "$payload" "$ALERT_WEBHOOK" >/dev/null 2>&1 || true
+}
 
 [ -d "$REPO_DIR" ] && ok "源目录 $REPO_DIR" || bad "源目录不存在 $REPO_DIR"
 [ -f "$SCRIPT_DIR/docker-compose.yml" ] && ok "compose 文件" || bad "缺少 $SCRIPT_DIR/docker-compose.yml"
@@ -42,7 +74,24 @@ else
   bad "API 健康检查失败: ${body:-no response}"
 fi
 
-# schema 检查（调用 check-schema.sh 的退出码，细节手动运行脚本查看）
+root_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 "$APP_URL/" 2>/dev/null || echo 000)"
+if [ "$root_code" = "200" ]; then
+  ok "前端 $APP_URL/"
+else
+  bad "前端 HTTP $root_code"
+fi
+
+check_tcp "SSH 443" 443
+check_tcp "SSH 22" 22
+if [ -n "$HTTPS_URL" ]; then
+  https_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$HTTPS_URL" 2>/dev/null || echo 000)"
+  if [ "$https_code" = "200" ]; then
+    ok "HTTPS $HTTPS_URL"
+  else
+    bad "HTTPS HTTP $https_code"
+  fi
+fi
+
 if [ -f "$SCRIPT_DIR/check-schema.sh" ]; then
   if bash "$SCRIPT_DIR/check-schema.sh" >/dev/null 2>&1; then
     ok "schema 检查"
@@ -72,11 +121,8 @@ fi
 
 if [ "$fail" -ne 0 ]; then
   echo "[health] FAILED"
-  if [ -n "$ALERT_WEBHOOK" ]; then
-    curl -fsS --max-time 8 -X POST -H 'Content-Type: application/json' \
-      -d "{\"text\":\"[膳宝] 健康检查失败: $(hostname) $(date '+%F %T')\"}" \
-      "$ALERT_WEBHOOK" >/dev/null 2>&1 || true
-  fi
+  msg="[膳宝] 健康检查失败 $(hostname) $(date '+%F %T')"$'\n'"$(printf '%s\n' "${failures[@]}")"
+  send_alert "$msg"
   exit 1
 fi
 echo "[health] OK"
