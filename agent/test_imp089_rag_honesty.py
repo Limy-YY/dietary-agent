@@ -39,6 +39,9 @@ class GeneralAdviceTests(unittest.TestCase):
         self.assertIn("知识库暂未收录", reply["suffix"])
         self.assertIn("未引用资料", reply["suffix"])
         self.assertLess(len(reply["suffix"].strip()), 60)
+        # P1：医疗免责声明走结构化字段，由代码统一附加
+        self.assertEqual(reply["disclaimer"], agent._MEDICAL_DISCLAIMER)
+        self.assertNotIn("<", reply["disclaimer"])
 
     def test_run_rag_qa_no_hit_returns_honest_branch(self):
         cs.clear_for_tests()
@@ -55,6 +58,8 @@ class GeneralAdviceTests(unittest.TestCase):
         self.assertIn("知识库暂未收录", result["suffix"])
         self.assertTrue(result["suffix"].startswith("\n\n> "))
         self.assertNotIn("[1]", result["narration"]["fallback"])
+        # P1：知识库未覆盖也必须带结构化免责声明
+        self.assertEqual(result["disclaimer"], agent._MEDICAL_DISCLAIMER)
 
     def test_tool_summary_forbids_citation_when_no_hit(self):
         with patch.object(agent.bc, "rag_query",

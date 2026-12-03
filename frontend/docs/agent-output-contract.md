@@ -41,6 +41,8 @@
 >
 > `quote` 必须是原文精确子串；`reference` / `notice` / `food` 明确标注，不冒充原文摘录（`food` 的 quote 是后端生成的确定性成分摘要，仍是内部 content 的子串）。同一句（`。！？!?` / 换行分隔）内同一来源的重复 `[n]` 前端只渲染第一次，避免「同一句两个分句各标一次」的视觉重复；`occurrence` 仍按原文出现次数计数，保证后续句子的 quotes 不串位。前端把正文 `[n]` 渲染成上标数字，hover/focus/触屏点击弹出气泡（原文摘录 + locator + match 标签 + 机构/文号 + 原文链接）；文末「参考来源 · N」默认折叠，只列正文实际引用的条目并按首次引用顺序重排编号（IMP-063）。`source_id` 是无 URL 来源的文号（如 `DG-2022` / `DRIs 2023`），前端用它替代死链展示。前端只渲染 `n ≤ sources.length` 的引用；超出范围的编号（如模型误用文档 ID 的 `[15]`）直接丢弃，不暴露给用户。旧消息没有 `quotes/fallback_quote` 时回退到 `snippet`，不报错。
 >
+> `done` 还可带 `disclaimer: string`（可选，纯文本）。医疗/营养免责声明由 Agent 代码统一附加，模型正文不得自己写，也不得输出任何 HTML 标签；前端把它渲染成气泡下方独立脚注（12.5px、次级色、上分隔线），不进入 Markdown 正文。历史回看从 `app.message.structured_output.disclaimer` 还原。兼容：旧消息正文里残留的 `<small>...</small>` 由前端只放行 `<small>` 的安全白名单渲染，其余 HTML 继续转义。P1（2026-12-03）。
+>
 > `message` 事件也可只带 `sources: object[]`：正文流开始前先发一帧（`quotes=[]`、`fallback_quote` 可用），前端流式期间即可建立引用映射；正文流结束后再发一帧（按每处 `[n]` 的 `quotes` 填充），`done.sources` 与最后一帧一致并落库。
 
 约束：

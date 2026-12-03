@@ -119,7 +119,15 @@ _FMT = (
     "- 表格只在至少 3 行 × 2 列、需要横向对比时用（「| a | b |」+ 下一行「|---|---|」，不要用制表符）；"
     "只有两个数值时用一句话，不要做表；\n"
     "- 加粗只加在真正的结论上，最多 2~3 处；禁止「---」分隔线；\n"
-    "- 口径/免责类说明（如「成品口径」「仅供参考」）单独放最后一段，用普通文字或 `>` 引用块，不要在正文反复强调。"
+    "- 口径类说明（如「成品口径」「仅供参考」）单独放最后一段，用普通文字或 `>` 引用块，不要在正文反复强调；"
+    "医疗免责声明由系统统一附加，正文不要自己写。"
+)
+
+#: P1：医疗免责声明由代码统一以结构化字段下发，模型正文不再自己写。
+#: 前端渲染成气泡下方独立脚注（小字 + 上分隔线），避免模型自由发挥成 <small> 等 HTML。
+_MEDICAL_DISCLAIMER = (
+    "以上为一般营养参考，不替代个体化医疗建议；"
+    "是否缺乏需结合膳食史与必要检查评估。"
 )
 
 
@@ -782,6 +790,7 @@ def _general_advice_reply(
     return {
         "narration": narration,
         "suffix": _GENERAL_ADVICE_SUFFIX,
+        "disclaimer": _MEDICAL_DISCLAIMER,
         "sources": [],
         "blocks": [],
     }
@@ -2379,10 +2388,9 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
             history,
             temperature=0.6,
         )
-        # A8：免责声明由代码统一附加一次；来源走结构化 sources（A10），不再拼 markdown 页脚
-        suffix = "\n\n> 以上营养线索仅供参考、不构成医学诊断，如有不适请及时就医。"
+        # A8 / P1：免责声明由代码统一以结构化 disclaimer 下发一次，正文不再拼 markdown 页脚
         return {
-            "narration": narration, "suffix": suffix,
+            "narration": narration, "disclaimer": _MEDICAL_DISCLAIMER,
             "sources": sources, "blocks": [], "_citation_docs": docs,
         }
 
@@ -2442,7 +2450,7 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
             + "\n你是专业营养师。用下方资料自然回答，结合生活实例，不要逐句打断；"
               "结论后标注 [n] 引用即可，只能使用资料前的 [1]~[N] 编号；不要使用「来源编号」、文档 ID 或列表之外的编号（如 [15]）。"
               "同一句内同一来源只标一次：如果一个句子的多个分句都来自同一来源，只在最需要的一处分句标注，不要重复同一编号。"
-              "不要自己写「来源 / 参考文献」小节（来源由系统统一附加）。"
+              "不要自己写「来源 / 参考文献」小节，也不要写免责声明（来源与免责均由系统统一附加）。"
               "资料里出现的参考值数值（如「成人每天 800mg」）可以直接引用，但不得自行推算。"
               "资料中「食材成分：…」是每 100g 可食部（生重或库内标注状态）的原料含量，不是一份菜/成品营养；"
               "用户问成品菜时不要拿单一食材成分代替菜品营养。"
@@ -2457,8 +2465,8 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
             temperature=0.6,
         )
         return {
-            "narration": narration, "sources": sources,
-            "blocks": [], "_citation_docs": docs,
+            "narration": narration, "disclaimer": _MEDICAL_DISCLAIMER,
+            "sources": sources, "blocks": [], "_citation_docs": docs,
         }
 
     # 兜底（理论上不可达：classify 的 intent 均有分支，chat/plan_*/shopping_list 已路由到 _agent_loop）

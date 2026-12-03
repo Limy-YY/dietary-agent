@@ -146,6 +146,19 @@ def _get_or_create_conversation(req: ChatRequest, db: Session) -> int:
     return cid
 
 
+_HTML_TAG_RE = re.compile(r"</?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*)?>")
+
+
+def _strip_html_tags(text: str) -> str:
+    """P2：落库前最后一道 HTML 护栏（Agent 已流式剥离，这里兜底旧版 Agent / 旁路写入）。"""
+    if not text:
+        return text
+    cleaned = _HTML_TAG_RE.sub("", text)
+    if cleaned != text:
+        logger.warning("助手正文包含 HTML 标签，落库前已剥离")
+    return cleaned
+
+
 def _save_message(
     conversation_id: int,
     role: str,
@@ -154,6 +167,7 @@ def _save_message(
     blocks: list[dict] | None = None,
     sources: list[dict] | None = None,
     sections: list[dict] | None = None,
+    disclaimer: str | None = None,
 ) -> None:
     """消息落库。流式回复在流结束时整段落库，避免每帧一次 INSERT。
 
@@ -161,10 +175,18 @@ def _save_message(
     nutrition_report），写入 app.message.structured_output 供历史会话回看还原（IMP-001 方案 A）。
     sources / sections：A10 结构化引用、A12 结构化分节，一并存档，历史回看仍能还原引用卡片。
     """
-    if not content and not blocks and not sources and not sections:
+    # P2：落库前剥离正文里的 HTML 标签（旧版 Agent 可能仍输出 <small> 等）
+    content = _strip_html_tags(content or "")
+    if not content and not blocks and not sources and not sections and not disclaimer:
         return
     structured = json.dumps(
-        {"blocks": blocks or [], "sources": sources or [], "sections": sections or []},
+        {
+            "blocks": blocks or [],
+            "sources": sources or [],
+            "sections": sections or [],
+            # P1：医疗免责声明随消息快照落库，历史回看仍能还原成独立脚注
+            "disclaimer": disclaimer or "",
+        },
         ensure_ascii=False,
     )
     db.execute(
@@ -346,10 +368,11 @@ def _agent_events(req: ChatRequest, conversation_id: int, token: str | None = No
                     yield "status", {"stage": data.get("stage", "")}
                 elif event == "done":
                     # Agent 的 done 只带自己的 conversation_id / message_id，这里不透传；
-                    # B1 / A10 / A12：suggestions、结构化引用、结构化分节要带出去，由后端自己的 done 下发
+                    # B1 / A10 / A12 / P1：suggestions、结构化引用、分节、免责声明由后端自己的 done 下发
                     yield "suggestions", data.get("suggestions") or []
                     yield "sources", data.get("sources") or []
                     yield "sections", data.get("sections") or []
+                    yield "disclaimer", data.get("disclaimer") or ""
                 # Agent 侧的其它事件（如有）不在契约内，忽略
 
 
@@ -426,6 +449,7 @@ def agent_chat(
         suggestions: list = []
         sources: list = []
         sections: list = []
+        disclaimer: str = ""
 
         try:
             # 只有「配餐类请求」才要求档案；知识问答 / 闲聊 / 症状咨询放行（契约 §2.7：
@@ -485,6 +509,10 @@ def agent_chat(
                             if event == "sections":
                                 # A12：结构化分节 {sections:[{title, points[]}]}，随 done 下发前端
                                 sections = data if isinstance(data, list) else []
+                                continue
+                            if event == "disclaimer":
+                                # P1：纯文本医疗免责声明，随 done 下发并落库，前端渲染成独立脚注
+                                disclaimer = data if isinstance(data, str) else ""
                                 continue
                             if event == "message":
                                 # A10 提前下发的 sources 也收下，确保 done 缺失时仍能落库
@@ -548,6 +576,7 @@ def agent_chat(
                         blocks=structured_blocks,
                         sources=sources,
                         sections=sections,
+                        disclaimer=disclaimer,
                     )
             except Exception:  # noqa: BLE001
                 logger.exception("助手回复落库失败（不影响已下发的流）")
@@ -562,6 +591,8 @@ def agent_chat(
                     # A10 / A12：结构化引用与分节随 done 下发（前端 chat.js 已消费 payload.sources）
                     "sources": sources,
                     "sections": sections,
+                    # P1：医疗免责声明（纯文本），前端渲染成气泡下方独立脚注
+                    "disclaimer": disclaimer,
                 },
             )
 

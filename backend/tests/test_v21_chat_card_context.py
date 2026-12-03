@@ -58,6 +58,16 @@ class ChatCardContext(unittest.TestCase):
         self.assertEqual(done['sections'], secs)
         self.assertEqual(done['suggestions'], ['下一步'])
 
+    def test_done_carries_disclaimer(self):
+        # P1：医疗免责声明由 Agent 结构化下发，后端透传 done，前端渲染成独立脚注
+        text = '以上为一般营养参考，不替代个体化医疗建议。'
+        events, _ = self.request(
+            {'meal_plan_id': 101, 'slots': []}, 'confirm',
+            lambda *args: iter([('disclaimer', text)]),
+        )
+        self.assertEqual(events[-1][0], 'done')
+        self.assertEqual(events[-1][1]['disclaimer'], text)
+
     def test_late_sources_frame_overwrites_early_sources(self):
         # 引用摘录：正文前发 query 兜底 sources，正文后补 per-citation quotes；
         # 后端要透传两帧，done 采用最后一帧。
@@ -89,5 +99,12 @@ class ChatCardContext(unittest.TestCase):
         self.assertEqual(count,1)
         self.assertIn('error',[e for e,_ in events])
         self.assertEqual(events[-1][1]['finish_reason'],'error')
+
+    def test_strip_html_tags_guard(self):
+        # P2：落库前兜底剥离 HTML，普通比较式 "a < b" 不受影响
+        self.assertEqual(chat._strip_html_tags('<small>免责</small>正文'), '免责正文')
+        self.assertEqual(chat._strip_html_tags('<script>x</script>'), 'x')
+        self.assertEqual(chat._strip_html_tags('a < b'), 'a < b')
+        self.assertEqual(chat._strip_html_tags(''), '')
 
 if __name__ == '__main__': unittest.main()

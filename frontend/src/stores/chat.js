@@ -56,6 +56,8 @@ function toMessage(item) {
     sources: normalizeSources(item.sources || (item.structured_output && item.structured_output.sources)),
     // A12（IMP-021）：结构化分节同样落在 structured_output.sections，回看时还原
     sections: normalizeSections(item.sections || (item.structured_output && item.structured_output.sections)),
+    // P1：医疗免责声明（纯文本），历史回看从 structured_output.disclaimer 还原
+    disclaimer: String(item.disclaimer || (structured && structured.disclaimer) || ''),
     status: 'done',
     error: '',
     suggestions: [],
@@ -416,6 +418,7 @@ export const useChatStore = defineStore('chat', () => {
       thinkingSteps: [],
       sources: [],
       sections: [],
+      disclaimer: '',
       createdAt: new Date().toISOString()
     })
 
@@ -508,6 +511,10 @@ export const useChatStore = defineStore('chat', () => {
             // A12（IMP-021）：done.sections 是本轮结构化分节的唯一来源；空数组表示本轮无分节
             if (Array.isArray(payload.sections)) {
               aiMsg.sections = normalizeSections(payload.sections)
+            }
+            // P1：医疗免责声明由后端结构化下发，渲染成气泡下方独立脚注（不进 markdown 正文）
+            if (typeof payload.disclaimer === 'string' && payload.disclaimer.trim()) {
+              aiMsg.disclaimer = payload.disclaimer.trim()
             }
             session.updatedAt = new Date().toISOString()
           }

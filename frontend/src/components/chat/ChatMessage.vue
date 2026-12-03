@@ -39,6 +39,9 @@
           :message-id="message.id"
         />
 
+        <!-- P1：医疗免责声明（后端结构化下发），独立脚注，不再依赖正文里的 HTML / 小字 -->
+        <p v-if="message.disclaimer" class="msg-disclaimer">{{ message.disclaimer }}</p>
+
         <!-- F5（IMP-063）：文末参考来源，默认折叠成一行；点正文上标时自动展开并定位 -->
         <div v-if="visibleSources.length" class="cite-sources">
           <button
@@ -735,6 +738,16 @@ const showSuggestions = computed(
 /* 免责/口径小字：只由 markdown.js 的 <small> 白名单产生，不开放其他 HTML */
 .md :deep(small.md-disclaimer) {
   font-size: 0.85em;
+  line-height: 1.7;
+  color: var(--text-sub);
+}
+
+/* P1：结构化医疗免责声明，气泡下方独立脚注 */
+.msg-disclaimer {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12.5px;
   line-height: 1.7;
   color: var(--text-sub);
 }

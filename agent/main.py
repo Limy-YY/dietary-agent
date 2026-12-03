@@ -25,6 +25,7 @@ import agent
 import backend_client
 import citations
 import config
+import html_guard
 
 logger = logging.getLogger(__name__)
 app = FastAPI(title="膳食搭配智能体 - Agent 服务", version="0.1.0")
@@ -203,7 +204,8 @@ async def _stream(req: AgentChatRequest):
 
             def _run_stream() -> None:
                 try:
-                    for tok in agent.stream_reply(narration):
+                    # P2：流式剥离模型可能输出的 HTML 标签，前端与落库都拿到干净正文
+                    for tok in html_guard.strip_html_stream(agent.stream_reply(narration)):
                         loop.call_soon_threadsafe(token_q.put_nowait, tok)
                 finally:
                     loop.call_soon_threadsafe(token_q.put_nowait, None)
@@ -216,12 +218,12 @@ async def _stream(req: AgentChatRequest):
                 text_parts.append(tok)
                 yield _sse("message", {"delta": tok})
 
-            suffix = result.get("suffix")
+            suffix = html_guard.strip_html_tags(result.get("suffix") or "")
             if suffix:
                 text_parts.append(suffix)
                 yield _sse("message", {"delta": suffix})
         elif narration is None and not req.silent:
-            text = result.get("text") or ""
+            text = html_guard.strip_html_tags(result.get("text") or "")
             if text:
                 text_parts.append(text)
                 yield _sse("message", {"delta": text})
@@ -256,6 +258,8 @@ async def _stream(req: AgentChatRequest):
             # A10 结构化引用 / A12 结构化分节：done 里保留一份兜底（提前 sources 已随 message 下发）
             "sources": sources,
             "sections": result.get("sections") or [],
+            # P1：医疗免责声明由代码统一附加，前端渲染成独立脚注；模型正文不再自己写
+            "disclaimer": result.get("disclaimer") or "",
         })
     finally:
         if suggestion_task is not None and not suggestion_task.done():
