@@ -30,7 +30,8 @@ const profile = useProfileStore()
 const ui = useUi()
 
 function openProfile() {
-  ui.profileMode = 'view'
+  // 「现在建档」直接进编辑态，不再先展示一次空档案视图
+  ui.profileMode = 'edit'
   ui.profileOpen = true
 }
 </script>

@@ -89,6 +89,12 @@ const panel = usePanelStore()
 const profile = useProfileStore()
 const ui = useUi()
 const { isMobile, drawerOpen, toolsOpen, openDrawer, openTools } = useMobileNav()
+
+/** 首登问候里的「现在建档」：直接进编辑态，省掉「查看空态再点一次」 */
+function openProfile() {
+  ui.profileMode = 'edit'
+  ui.profileOpen = true
+}
 const scrollEl = ref(null)
 const autoStick = ref(true)
 // 快捷追问只挂在最新一条 AI 回复下（对齐主流客户端）：旧回复的 chip 会随新一轮发送自动收起。
