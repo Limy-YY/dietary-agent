@@ -192,21 +192,11 @@ async def _stream(req: AgentChatRequest):
         if sources and not req.silent:
             yield _sse("message", {"sources": sources})
 
-        # 正文先行：narration 走真 token 流（LLM stream=True），否则整段下发固定文本。
-        # 结构化 block 不再等整段叙事结束：首个正文 token 到达即下发餐卡/报告，剩余正文继续流式。
-        # 否则 LLM 长尾（或挂起）会让确定性产物迟迟不出现，真实后端下表现为「一直停在正在生成」。
+        # 观感优先：正文先流完、餐卡后落（与既有 LLM 叙事版一致，避免餐卡在正文刚起头时「猛地出现」）。
+        # 但不能无限期等 LLM：首 token 6s、整段 30s 预算，超时用 fallback/截断正文收尾后照常落卡。
         # silent：静默按钮动作直接跳过叙事（前端已丢弃正文），落卡 + done 即可。
         text_parts: list[str] = []
         narration = result.get("narration")
-        blocks = result.get("blocks") or []
-        blocks_emitted = False
-
-        def _blocks_frame() -> str | None:
-            nonlocal blocks_emitted
-            if not blocks or blocks_emitted:
-                return None
-            blocks_emitted = True
-            return _sse("message", {"meta": {"blocks": blocks}, "conversation_id": conv_id})
 
         if narration is not None and not req.silent:
             # 工具已跑完，进入「组织回复」阶段：覆盖最后一条工具状态，填补 LLM 首 token 前的空档
@@ -246,13 +236,7 @@ async def _stream(req: AgentChatRequest):
                     break
                 text_parts.append(tok)
                 yield _sse("message", {"delta": tok})
-                if first_token:
-                    # 先让正文第一个 token 到达（正文气泡在 DOM 中位于餐卡上方），
-                    # 再下发 blocks，避免卡片先出现后被气泡顶下去；仍不等整段叙事结束。
-                    first_token = False
-                    frame = _blocks_frame()
-                    if frame:
-                        yield frame
+                first_token = False
 
             if not text_parts and narration.get("fallback"):
                 # LLM 首 token 超时 / 空流：用确定性 fallback 兜底，保证正文非空
@@ -284,10 +268,10 @@ async def _stream(req: AgentChatRequest):
             except Exception:  # noqa: BLE001
                 logger.exception("引用摘录匹配失败，保留 fallback sources")
 
-        # 结构化 block：叙事路径已在首个 token 后下发；无叙事/静默/首 token 超时在此补发
-        frame = _blocks_frame()
-        if frame:
-            yield frame
+        # 结构化 block：正文流结束后下发（文字先导、餐卡随后淡入）；超时路径也已走到这里
+        blocks = result.get("blocks") or []
+        if blocks:
+            yield _sse("message", {"meta": {"blocks": blocks}, "conversation_id": conv_id})
 
         suggestions = await _resolve_suggestions(suggestion_task, result)
         agent.remember_suggestions(req.user_id, conv_id, suggestions)

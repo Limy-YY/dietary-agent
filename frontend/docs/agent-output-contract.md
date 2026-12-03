@@ -48,7 +48,7 @@
 约束：
 
 - 一次对话可下发多个 `artifact`；`done` 必发且只发一次。
-- 生成类回复的 `artifact` 可能在正文流结束前到达：Agent 在首个正文 token（或首 token 超时的 fallback）后即下发餐卡/报告，剩余正文继续流式。前端收到即渲染，不要假设所有正文先于 `artifact`；餐卡出现在首个气泡之后、正文末尾之前属正常时序（IMP-107）。
+- 生成类回复的 `blocks` 在正文流结束后下发（文字先导、餐卡随后淡入）。Agent 对叙事设了首 token 6s / 整段 30s 预算：超时先用 fallback 或截断正文收尾，再照常下发 `blocks` 与 `done`，不会无限期等待 LLM（IMP-107）。
 - 前端**只认这五类 artifact type**（`meal_card` / `shopping_list` / `current_plan` / `nutrition_report` / `quick_actions`）；未知 type 进入 `{type:'unknown', raw_type, payload}` 兜底，按纯文本/原始 JSON 提示，不白屏。
 - 流式文本按服务端切片到达，前端自行拼接，不做二次切分。
 

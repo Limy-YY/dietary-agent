@@ -53,12 +53,8 @@ class MainStreamTests(unittest.TestCase):
                          "异常后最后一帧必须是 done，否则直连客户端挂起")
         self.assertEqual(events[-1][1].get("finish_reason"), "error")
 
-    def test_artifact_emitted_before_narration_finishes(self):
-        """生成类回复：餐卡应在首个正文 token 后下发，不等整段 LLM 叙事结束。
-
-        ui-smoke 在真实后端下曾卡在「正在生成配餐方案」：blocks 原先在叙事流
-        完全结束后才下发，LLM 一慢/一挂，前端就一直看不到餐卡。
-        """
+    def test_artifact_emitted_after_narration_stream(self):
+        """生成类回复保留「正文先流完、餐卡后落」的观感；LLM 超时兜底见下一条测试。"""
         result = {
             "narration": {"messages": [{"role": "user", "content": "方案数据"}],
                           "temperature": 0.6, "fallback": ""},
@@ -88,10 +84,8 @@ class MainStreamTests(unittest.TestCase):
         deltas = [(i, data.get("delta")) for i, (event, data) in enumerate(events)
                   if event == "message" and data.get("delta")]
         self.assertEqual(len(block_indexes), 1)
-        first = next(i for i, delta in deltas if delta == "第一段")
-        second = next(i for i, delta in deltas if delta == "第二段")
-        self.assertLess(first, block_indexes[0], "餐卡应在首个正文 token 后下发")
-        self.assertLess(block_indexes[0], second, "餐卡应在整段叙事结束前下发")
+        last_delta = deltas[-1][0]
+        self.assertGreater(block_indexes[0], last_delta, "餐卡应在正文流结束后下发")
 
     def test_narration_timeout_emits_artifact_and_done(self):
         """LLM 首 token 超时：用确定性 fallback 收尾，餐卡与 done 仍要下发。"""
