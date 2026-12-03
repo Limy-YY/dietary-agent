@@ -16,6 +16,7 @@ MAX_BACKUP_AGE_HOURS="${MAX_BACKUP_AGE_HOURS:-26}"
 DISK_MAX_PCT="${DISK_MAX_PCT:-90}"
 ALERT_WEBHOOK="${ALERT_WEBHOOK:-}"
 ALERT_FORMAT="${ALERT_FORMAT:-generic}"
+STATE_FILE="${STATE_FILE:-/home/ubuntu/diet-health-state}"
 
 fail=0
 failures=()
@@ -119,10 +120,17 @@ else
   bad "磁盘 ${disk_pct}%（阈值 ${DISK_MAX_PCT}%）"
 fi
 
+prev="$(cat "$STATE_FILE" 2>/dev/null || true)"
 if [ "$fail" -ne 0 ]; then
   echo "[health] FAILED"
   msg="[膳宝] 健康检查失败 $(hostname) $(date '+%F %T')"$'\n'"$(printf '%s\n' "${failures[@]}")"
   send_alert "$msg"
+  printf '%s\n' "$msg" > "$STATE_FILE"
   exit 1
 fi
+if [ -n "$prev" ] && [ "$prev" != "OK" ]; then
+  echo "[health] RECOVERED"
+  send_alert "[膳宝] 健康检查已恢复 $(hostname) $(date '+%F %T')"$'\n'"此前失败项："$'\n'"$prev"
+fi
+printf 'OK\n' > "$STATE_FILE"
 echo "[health] OK"

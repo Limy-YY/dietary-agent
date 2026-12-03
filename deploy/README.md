@@ -51,6 +51,7 @@ bash deploy/update.sh
 ```
 
 检查项：源目录、compose、git HEAD、容器、API、前端、SSH 443/22、可选 `HTTPS_URL`、schema、备份、磁盘。
+- 失败时推送失败项；**从失败恢复到正常时推送一次「已恢复」**（状态文件 `/home/ubuntu/diet-health-state`）。
 
 失败告警（可选，`ALERT_FORMAT` 支持 `wecom` / `dingtalk` / `feishu` / `slack` / `generic`）：
 
