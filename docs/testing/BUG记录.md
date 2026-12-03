@@ -1,7 +1,7 @@
 # 膳宝 · Bug 记录（α 冲刺联调）
 
 > 记录联调 / debug 过程中发现的缺陷，逐条追加。
-> 状态取值：`未修` / `已修·待部署` / `已闭环` / `已闭环`。
+> 状态取值：`未修` / `已修·待部署` / `已修` / `已闭环`。
 > 记录日期：2026-11-16 起。
 >
 > **2026-11-17 实机验证**：本地全栈（后端 8000 / Agent 8001 / 前端 5173，DeepSeek 接通）端到端跑通「建档→生成→换候选→确认→清单→当前规划→报告」，并补测周方案跨日差异化 / 解释 / 周报告 / RAG / 重复固定冲突。BUG-001~028 均已闭环（BUG-027 于 11-19 修复并 LIVE 验收关闭，详见下方该条）。
@@ -11,6 +11,8 @@
 > **2026-11-23 代码审查修复**：BUG-031/033/034/036/037/038/039/040/042/045/046/047/048/050 已修复；BUG-002 正解已落（`user_id` 改可选）；BUG-049 SQL 已含 DELETE 且运行库已 GRANT（闭环）。BUG-035（已确诊疾病硬过滤）数据侧规则多为 pattern_preference/review_gate、无量化的疾病→食材排除映射，待数据/PM 定口径后再接线，暂未修。
 >
 > **2026-11-25 档案 v1.3 瘦身（代码对照复核）**：规则引擎整体移除宗教/伦理忌口与厨具硬过滤、疾病硬过滤只留痛风 L0（`疾病硬过滤口径提案.md` 已删）——BUG-035 随之决定「不做其余病种」；`cooking_equipment`/`religious_ethical` 字段下线、`activity_level` 转主字段（能量目标 BMR×1.4 → BMR×PAL）。详见改进项 IMP-072~074。
+>
+> **2026-12-03 进度同步**：按当前代码与提交（至 `8c0fba8`）刷新总览——补齐 BUG-055~061、066~073 条目；BUG-053/054/057/058 复核闭环，BUG-062 已随部署上线（待线上复验）；BUG-003 的 Mock 整型 id 正解已落。
 
 ---
 
@@ -20,7 +22,7 @@
 |---|---|---|---|
 | BUG-001 | 浏览器跨域被 CORS 拦截 | 前端 | 已闭环 |
 | BUG-002 | `/api/agent/chat` 请求体缺 `user_id` 报 400 | 后端 schema | 已闭环（user_id 改可选） |
-| BUG-003 | `conversation_id` 字符串导致 int 校验失败 | Mock/真后端契约 | 前端兜底已修；正解待 Mock 对齐 |
+| BUG-003 | `conversation_id` 字符串导致 int 校验失败 | Mock/真后端契约 | 已闭环（前端过滤非整数 id + Mock 已改整数 id） |
 | BUG-004 | `meal_card` 的 `total_kcal` / 候选 `kcal` 恒为 0 | 后端/Agent 契约 | 已闭环 |
 | BUG-005 | 餐卡菜名全部显示「未命名菜品」 | 后端序列化 | 已闭环 |
 | BUG-006 | 候选解释 `why_text` 被丢弃 | Agent blocks.py | 已闭环 |
@@ -46,8 +48,8 @@
 | BUG-026 | 症状咨询检索为空仍追加「由文献库提供参考」假出处（违反可溯源铁律） | Agent 叙事 | 已闭环 |
 | BUG-027 | RRF 混合检索丢 source/source_id（接口返回 null，可溯源落空） | 后端检索 / DB 函数 | 已闭环（4f6c937，issue #12） |
 | BUG-028 | 过敏原「海鲜」「麸质」勾选后不拦截对应菜品（词表映射缺口） | 规则引擎硬过滤（后端） | 已闭环 |
-| BUG-029 | 停止生成后消息上方残留「正在生成配餐方案」状态 | 前端 | 已修 |
-| BUG-030 | 确认方案遇同期固定方案冲突只弹裸警告、无「替换/取消」 | Agent/前端 | 已修 |
+| BUG-029 | 停止生成后消息上方残留「正在生成配餐方案」状态 | 前端 | 已修（2026-11-20） |
+| BUG-030 | 确认方案遇同期固定方案冲突只弹裸警告、无「替换/取消」 | Agent/前端 | 已修（2026-11-20） |
 | BUG-031 | 早/晚能量占比 25/35 与规范 30/30 不符 | 规则引擎 | 已修（2026-11-23） |
 | BUG-032 | 缺钠(null)被当硬排除，候选被静默丢弃（违反 null≠0） | 规则引擎 | 已修（2026-11-21） |
 | BUG-033 | 跨日微量平衡查错时间窗口（查自身未来日期） | 规则引擎 | 已修（2026-11-23） |
@@ -70,14 +72,28 @@
 | BUG-050 | 规则引擎用「添加盐 5g/日」卡「总钠(含天然钠)」且当单餐硬淘汰，普遍钠超标 | 规则引擎 | 已修（2026-11-23，总钠降级软扣分） |
 | BUG-051 | 膳食报告钠参考值取 AI=1500mg 当上限，与候选 2000mg 口径冲突 + AI 语义用反 | 后端报告 | 已修（2026-11-21） |
 | BUG-052 | 点餐卡「为什么这样搭」解释回答后附「当前规划」卡（后端 current_plan 当聊天卡下发） | 后端 chat.py | 已修（2026-11-24） |
-| BUG-053 | 症状咨询回复末尾免责声明重复（LLM 正文 + 确定性后缀各写一遍） | Agent 叙事 | 未修 |
-| BUG-054 | 知识问答(rag_qa)回复末尾「来源」重复两次（LLM 正文 + 确定性后缀各写一遍） | Agent 叙事 | 已修（2026-12-02） |
-| BUG-059 | 快捷追问与上一轮无关：已建档用户仍被推荐「现在建档」 | Agent `_suggestions` / 前端展示 | 已修（2026-12-02） |
-| BUG-062 | 早餐同餐重复乳制品（酸奶燕麦片 + 纯牛奶 + 原味酸奶） | 规则引擎早餐组合/校验 | 已修·待部署（2026-12-02） |
+| BUG-053 | 症状咨询回复末尾免责声明重复（LLM 正文 + 确定性后缀各写一遍） | Agent 叙事 | 已闭环（2026-12-02 验收复核） |
+| BUG-054 | 知识问答(rag_qa)回复末尾「来源」重复两次（LLM 正文 + 确定性后缀各写一遍） | Agent 叙事 | 已闭环（2026-12-02） |
+| BUG-055 | 空库重建链路 initdb 中断（37 号迁移缺失 + 41 号 glob 撞车） | 数据库资产/initdb | 已修（2026-11-25） |
+| BUG-056 | 64 号灌库工具用只读账号灌库（permission denied） | 数据库灌库工具 | 已修（2026-12-01） |
+| BUG-057 | 后端 chat.py 丢弃 Agent done 里的 sources/sections | 后端事件代理 | 已闭环（2026-12-02 验收复核） |
+| BUG-058 | 61 号做法步骤迁移不兼容基线漂移（-LS 集合 + method_text） | 数据库资产 | 已闭环（2026-12-02 验收复核） |
+| BUG-059 | 快捷追问与上一轮无关（已建档仍推「现在建档」） | Agent/前端 | 已修（2026-12-02） |
+| BUG-060 | unknown/suspected 疾病被当已确诊转述给用户 | Agent 档案摘要 | 已修（2026-12-02） |
+| BUG-061 | 正文出现来源列表之外的 [15]（doc_id 冒充引用编号） | Agent/前端 | 已修（2026-12-02） |
+| BUG-062 | 早餐同餐重复乳制品（酸奶燕麦片 + 纯牛奶 + 原味酸奶） | 规则引擎早餐组合/校验 | 已闭环（2026-12-03：本地审计 + 线上 39 个早餐候选抽查均无违规） |
 | BUG-063 | 游客登录按钮 loading 提前复位 + ChatView 首次懒加载，出现抖动/延迟进入 | 前端登录时序/路由 | 已修（2026-12-02） |
 | BUG-064 | 游客无档案时「个人档案」骨架屏常驻（未建档被当成加载中） | 前端 profile store / 档案弹窗 | 已修（2026-12-02） |
 | BUG-065 | 刷新页面后当前会话聊天记录消失，点左侧会话才恢复（会话列表并发拉取覆盖已加载会话） | 前端 chat store | 已修（2026-12-02） |
-| BUG-074 | 「为什么这样搭」done.sections 有值但前端不渲染，正文只剩引导语 | 前端对话渲染 / IMP-021 收口 | 已修（2026-12-02） |
+| BUG-066 | 建档表单自动预填默认身体数据，可保存成假档案 | 前端档案弹窗/Mock | 已修（2026-12-02） |
+| BUG-067 | 档案「目标」与「健康目标」重复展示 | 前端档案弹窗 | 已修（2026-12-02） |
+| BUG-068 | 未填昵称时「小膳」/「游客」展示名不一致 | 前端 store/展示 | 已修（2026-12-02） |
+| BUG-069 | 建档非法字符无提示；自定义过敏原不显示 | 前端档案弹窗 | 已修（2026-12-02） |
+| BUG-070 | 当前规划底部「看完整食谱」与「确认方案」高度不一致 | 前端样式 | 已修（2026-12-02） |
+| BUG-071 | 营养提示名称/状态重复、三要素伪表格未对齐 | 后端提示生成/前端面板 | 已修（2026-12-02） |
+| BUG-072 | 营养提示「参考来源」行未与字段正文列对齐 | 前端面板 | 已修（2026-12-02） |
+| BUG-073 | 退出登录确认框内边距过窄、四边贴边 | 前端侧边栏/样式 | 已修（2026-12-02） |
+| BUG-074 | 「为什么这样搭」done.sections 有值但前端不渲染，正文只剩引导语 | 前端对话渲染 / IMP-021 收口 | 已闭环（2026-12-03 测试复验） |
 | BUG-075 | 部署源码目录 `/home/ubuntu/diet-agent-git` 意外消失，容器仍在运行 | 部署/运维 | 已恢复（2026-12-03） |
 | BUG-076 | 清理 crontab 时 `set -e` + `grep -v` 返回非零，导致 crontab 被清空 | 部署/运维 | 已修复（2026-12-03） |
 | BUG-077 | 服务器从 GitHub clone 仓库超时，阻塞部署 | 部署网络 | 已绕行（裸仓库 + SSH，2026-12-03） |
@@ -110,7 +126,7 @@
 - **现象**：`int_parsing ... unable to parse string as an integer, input: 'conv_1794669469471'`。
 - **层面**：Mock 与真后端契约不一致。
 - **根因**：Mock 用 `conv_<时间戳>` 字符串 id，真后端 `conversation_id` 是 int；从 Mock 切到真后端后，localStorage 里残留的 Mock 会话把字符串 id 发给了真后端。
-- **状态**：前端兜底已修（只发整数 id）；**正解待 Mock 对齐**（Mock 的 `conversation_id` 应改为整数，与真后端一致）。
+- **状态**：已闭环（前端只发整数 id；Mock 的 `conversation_id` 已改整数，与真后端一致）。
 - **修复**：前端 [agent.js](github仓库/frontend/src/api/agent.js) 过滤非整数 `conversation_id`。
 
 ## BUG-004 · `meal_card` 的 `total_kcal` / 候选 `kcal` 恒为 0
@@ -592,7 +608,7 @@
   1. 指令明确要求 LLM 在正文里写免责（[agent.py:1770](github仓库/agent/agent.py#L1770)「…并注明仅供参考、不构成诊断、建议就医」），于是模型在正文末尾自己补了一句；同时检索材料（含「来源编号」）喂给了模型做溯源，模型又写了「出处…」。
   2. 流式正文结束后，代码又确定性追加 `suffix`（[agent.py:1777-1778](github仓库/agent/agent.py#L1777-L1778)）＝ `source_footer`（「### 来源 / [1] …」）＋「> 以上营养线索仅供参考、不构成医学诊断…」，[main.py:151-153](github仓库/agent/main.py#L151-L153) 把 suffix 接着 narration 直接 yield。
   → 免责声明、来源各重复一次。与 BUG-026 同分支但不同向：BUG-026 是「检索为空仍声称有文献来源」的假出处，本项是「检索有结果时来源与免责各写两遍」的重复。
-- **状态**：已修（2026-12-02 验收复核）。
+- **状态**：已闭环（2026-12-02 验收复核）。
 - **修复建议**：让「来源 + 免责」的唯一事实来源落在确定性 suffix，正文不再写。改 [agent.py:1770](github仓库/agent/agent.py#L1770) 指令去掉「并注明仅供参考、不构成诊断、建议就医」，改为「正文不要写免责声明、也不要重复列出处/来源编号/来源，文末由系统统一附来源与免责声明」；保留 [agent.py:1777-1778](github仓库/agent/agent.py#L1777-L1778) 的 suffix 作为唯一来源页脚 + 免责。参照 `rag_qa` 分支（[agent.py:1829-1831](github仓库/agent/agent.py#L1829-L1831)）已做到「正文只标 [1][2] 引用、来源页脚代码统一附」的写法。
 - **修复（2026-12-02）**：`reverse_nutrition` 提示词已改为「正文不要输出免责声明或『来源』小节（系统会统一附加）」，suffix 只保留一次免责声明。实测「我最近容易腿抽筋，为什么」：正文无「来源」小节、免责声明仅文末一次。
 
@@ -601,7 +617,7 @@
 - **现象**：知识问答（如「铁每天吃多少合适」）回复末尾「来源」出现两次——第 6 节是 LLM 正文自己生成的来源列表（格式不统一，`/` 与 `（）` 混用，如「中国居民膳食指南（2022）/DG-2022」），第 7 节是代码确定性追加的来源页脚（格式统一 `来源（source_id）`）。同一批 5 条来源各列两遍。
 - **层面**：Agent 叙事（rag_qa 分支）。
 - **根因**：与 BUG-053 同源。`rag_qa` 分支返回 `{narration, suffix: source_footer}`（[agent.py:1837](github仓库/agent/agent.py#L1837)），`source_footer` 是 [_rag_material](github仓库/agent/agent.py#L484-L504) 确定性拼的「### 来源」列表；但喂给 LLM 的每条资料带 `来源：X / 来源编号：Y`，而提示词（[agent.py:1828-1831](github仓库/agent/agent.py#L1828-L1831)）只要求「结论后标注 [1][2] 引用」，**没禁止 LLM 再列一份来源清单** → LLM 照训练习惯在正文里又生成一份「来源」。两条渲染路径互不知情，各写一遍。
-- **状态**：已修（2026-12-02 验收复核）。
+- **状态**：已闭环（2026-12-02 验收复核）。
 - **修复建议**：提示词加一句硬约束——「**不要在正文生成『来源 / 参考文献』小节，来源会由系统自动附在文末；你只需在结论后标注 [1][2]**」。与 BUG-053 同根（「来源 + 免责」的唯一事实来源落在确定性 suffix），可一并修。
 - **备注更正**：BUG-053 末尾「参照 rag_qa 分支已做到」的写法实为误判——rag_qa 同样存在来源重复（本 bug 即证据），两分支都需把「正文不写来源」写进提示词。
 - **修复（2026-12-02）**：`rag_qa` 提示词已加「结论后标 [n] 即可，不要自己写来源/参考文献小节」；来源改为结构化 `sources` 数组随 `done` 下发。实测「铁每天吃多少合适」：正文不再列来源，`done.sources` 返回 5 条（含 id/title/source/source_id/url/snippet）。透传链路的连带缺陷另见 BUG-057。
@@ -628,7 +644,7 @@
 - **现象**：知识问答正文已有 `[1][2]…[15]` 引用标注，但前端拿不到来源列表，无法渲染 F5 的引用胶囊/来源卡；A12「为什么这样搭」的结构化分节同样缺失。查 SSE 原始帧，`done` 里只有 `suggestions`，没有 `sources` / `sections`。
 - **层面**：后端 `backend/app/routers/chat.py`（Agent 事件代理层）。
 - **根因**：Agent `main.py` 的 `done` 已按 A10/A12 下发 `sources` 与 `sections`，但 `_agent_events` 的 `done` 分支只 `yield "suggestions"`，其余字段被忽略；后端自建的最终 `done` 也未带这两个字段。另 `_save_message` 的 `structured_output` 只存 `blocks`，历史会话回看也会丢引用。
-- **状态**：已修（2026-12-02 验收复核）。
+- **状态**：已闭环（2026-12-02 验收复核）。
 - **修复**：① `_agent_events` 的 `done` 分支透传 `sources` / `sections`；② `_stream` 捕获后随后端最终 `done` 下发（`done.sources` / `done.sections`）；③ `_save_message` 将 `sources` / `sections` 一并写入 `app.message.structured_output`，历史回看可还原。实测「铁每天吃多少合适」：`done.sources` 返回 5 条，字段 `id/title/source/source_id/url/snippet` 齐全；`done.sections` 有值。
 - **关联**：Agent A10 / F5（引用交互化）、A12（结构化分节）、BUG-053 / BUG-054（来源去重后依赖结构化 sources 展示）。
 - **口径补充（2026-12-02）**：本条验收只覆盖「透传 → 落库 → 历史回看」的 HTTP 层；`sections` 在页面上未渲染的缺陷另记 BUG-074。跨层字段验收需同时检查页面渲染结果。
@@ -638,7 +654,7 @@
 - **现象**：对当前 222 道库执行 `database/61_做法步骤补录_v1.2r5.sql`，前置校验直接 `RAISE EXCEPTION`：`DISH-081-LS … DISH-108-LS` 不在 `core.dish`；即便跳过该步，收尾断言也会因 86 道 `method_text` 仍是「1. … 2. … 3. …」分步文本而失败。结果库里 `steps` 222 行全空，D1「完整食谱显示做法步骤」无法验收。
 - **层面**：数据库资产 `database/61_做法步骤补录_v1.2r5.sql`。
 - **根因**：① 61 的 `_dish_steps` 写死 43 个 -LS 变体（DISH-081..108 段），当前库的 43 个 -LS 是 DISH-141..168 段，两批不是同一集合；② 61 第 7 步只归一 DISH-179 的 `method_text`，没有把旧基线 86 道塞在 `method_text` 的分步文本收成做法名，而第 8 步断言要求 `method_text` 不含「。」且长度 ≤30。
-- **状态**：已修（2026-12-02 验收复核）。
+- **状态**：已闭环（2026-12-02 验收复核）。
 - **修复**：① 前置校验只强制「基础菜必须存在」，缺失的 -LS 改为 `NOTICE` 并按基础菜派生；② 新增第 6b 步：库内存在但脚本未覆盖的 -LS，按基础菜复制步骤并把「精盐 基础菜克数」替换为本菜克数；③ 第 7 步改为按 `source_row ->> 'method'` 全量归一 `method_text`，DISH-179 仍固定「开袋即食」。实测：222/222 有步骤、每道 2~3 条、`method_text` 长文本 0、-LS 与基础菜一致，断言通过并 `COMMIT`（步骤 204 + 派生 18 + method_text 86）。
 - **关联**：任务书 D1 / IMP-011；`database/61_做法步骤验收结果.txt` 为旧 222 基线（-LS 集合不同）的记录。
 
@@ -690,12 +706,17 @@
   2. `breakfast_shape` 的 `staple == 'sweet'` 分支提前 `return`，短路了后面的 `breakfast_coherent`；而 `breakfast_coherent` 本身也只拦「饮品 ↔ 湿主食」，没有「饮品 ≤ 1」。
   3. 硬去重只有 `base_dish_id` 级（同一道菜不重复），食材重合只由 `structure_penalty` 按主料 Jaccard 扣 0.28 软分，压不过宏量匹配。
   4. 数据事实：059 的 `dish_meta.roles=["S","D"]` 且主料含「酸奶」；129/130 的 `roles=["D"]`，主料分别为「牛奶」「酸奶」。按角色 D 全部算奶类会误伤 `059+129`，因此按**主料身份**判定。
-- **状态**：已修·待部署（2026-12-02）。
+- **状态**：已闭环（2026-12-03：单元回归 21 例、本地真实配餐审计 PASS；线上游客生成 3 次共 39 个早餐候选，0 违规）。
 - **修复**：
   1. `meal_templates.py` 新增 `breakfast_single_drink`（饮品 ≤ 1）、`dairy_main_tokens` / `breakfast_dairy_unique`（同一种乳制主料 ≤ 1；优先主料权重，无剂量时退回 `ingredient_names`）、`breakfast_dedupe_ok`；`template_for` 在 `meal_type == '早'` 时调用，覆盖枚举/构建/余额调整/换一换/重新生成。
   2. `portion_policy.breakfast_shape` 把 `breakfast_coherent` 与 `breakfast_dedupe_ok` 移到甜碗分支之前，修复短路。
   3. 结果：拦截 `酸奶燕麦片 + 原味酸奶` 与 `纯牛奶 + 原味酸奶`；保留 `酸奶燕麦片 + 纯牛奶`（不同乳制主料）；午/晚/加餐不受影响。
 - **验证**：新增 `test_v21_meal_templates.py` / `test_v21_practical_p0.py` 回归用例；真实生成池连续 3 天早餐候选无重复乳制主料/双饮品；原问题组合 `template_for` 返回 `None`，`059+129` 仍合法。
+- **复验方法（2026-12-03）**：
+  1. 离线回归：`cd github仓库 && .\.venv\Scripts\python.exe -m pytest backend\tests\test_v21_meal_templates.py backend\tests\test_v21_practical_p0.py -q`，预期 `21 passed`。
+  2. 真实配餐审计（需本地库）：`cd github仓库\backend && ..\.venv\Scripts\python.exe tests\check_v21_meal_quality_db.py`。脚本对每个餐位**每个候选**断言 `is_breakfast_drink` 合计 ≤1、`breakfast_dairy_unique` 为真，失败会抛 `(日期, '双饮品'/'同乳制主料', dish_ids)`；末尾出现 `PASS all candidate template and safety checks` 即通过。
+  3. 网页抽查：生成一周方案，逐个看早餐卡片及其「换一换」备选——`酸奶燕麦片 + 原味酸奶`、`纯牛奶 + 原味酸奶` 不应出现；`酸奶燕麦片 + 纯牛奶` 合法；午/晚双乳制不受影响。
+  4. 线上抽查（2026-12-03 已做）：`http://43.138.237.225:8080` 游客账号生成 3/3/7 天方案，共 39 个早餐候选（20 个含乳制）——关键违规组合 0 次、双饮品 0 次；部署提交 `d4456ad` 已包含修复 `853cfc1`。
 - **关联**：IMP-061（饮品 ↔ 湿主食互斥）。
 
 ## BUG-063 · 游客登录按钮 loading 提前复位 + ChatView 首次懒加载，出现抖动/延迟进入
@@ -853,13 +874,14 @@
 - **现象**：已建档账号先发「今天吃什么三餐」排出一套方案，同一会话再发「为什么这样搭配」，助手正文只有一句「搭配依据已经整理好了，分节如下。」，后面什么都没有；SSE `done.sections` 有 1 条（真实 LLM 下为多节），`app.message.structured_output.sections` 也已落库，但页面一处未渲染。
 - **层面**：前端对话渲染（`frontend/src/stores/chat.js` + `ChatMessage.vue`）+ 契约验收口径。
 - **根因**：不是 BUG-057 回退——`chat.py` 的透传、落库、历史回看三项均正常。缺陷在 IMP-021 的第三环「前端分节 renderer」从未启动：`grep -rn "sections" frontend/src` 为 0，`ChatMessage` 只渲染 `text` / `sources` / `blocks`。三处口径叠加导致「功能不通而无人报错」：① `改进项.md` 的 IMP-021 仍标「未开始」且现状描述停留在自由 Markdown 方案；② BUG-057 验收标准只写「`done.sections` 有值」，是 HTTP 层证据、不含渲染层；③ `agent-output-contract.md` 把 `sections` 标为「可选」，未写「一旦非空必须渲染」。
-- **状态**：已修（2026-12-02）。
+- **状态**：已闭环（2026-12-03 测试复验）。
 - **修复**：
   1. [schema.js](github仓库/frontend/src/utils/schema.js) 新增 `normalizeSections`：`{title, points[]}` 归一化，兼容 points 元素为 `{text|content|label}`，空节丢弃；
   2. [chat.js](github仓库/frontend/src/stores/chat.js) `done` 消费 `payload.sections`；`toMessage` 从 `structured_output.sections` 还原，历史会话可回看；
   3. 新增 [ExplainSections.vue](github仓库/frontend/src/components/chat/ExplainSections.vue)：按 `title` / `points[]` 渲染，逐节折叠、`#` 锚点；[ChatMessage.vue](github仓库/frontend/src/components/chat/ChatMessage.vue) 在正文下渲染，与 `RendererHost` 餐卡并存；[ChatPane.vue](github仓库/frontend/src/components/chat/ChatPane.vue) 滚动观察加入 `sections.length`，流末到达即跟随滚动；
   4. 契约改为「可选事件字段，但一旦非空必须渲染」；IMP-021 台账同步更新。
 - **验证（2026-12-02 真实浏览器）**：游客建档 →「今天吃什么三餐」→「为什么这样搭配」，页面渲染 3 节 / 9 条要点；折叠/展开正常，锚点 hash `#sec-msg_...-0`；`structured_output.sections` 落库 3 节；刷新后从历史还原 3 节；`npm run build` 通过。
+- **测试复验（2026-12-03，基线 master `cbd4a14`，修复 `a3dda30`）**：测试岗逐条复验四条建议均落地；同一 `grep -rn "sections" frontend/src` 由 0 处变为 16 处（6 个文件）；历史回看已补（`stores/chat.js:58` 从 `item.sections || item.structured_output.sections` 经 `normalizeSections` 还原）；`normalizeSections` 单测覆盖空节丢弃、纯字符串节、`{text}` 元素、非数组降级、`undefined/[]` 输入；`npm run build` 通过；锚点 id `sec-${messageId}-${i}` 在多轮对话中不冲突（`ChatMessage` 已传 `:message-id="message.id"`）。ui-smoke 的分节断言已加；完整脚本在真实后端下首个生成步骤易超时（25s / 60s 均复现），测试岗与我方均未实跑该断言，本条以真实浏览器验收为准。
 - **口径补充**：A10/A12 这类跨层字段，验收必须落到「页面上看得见」，不能停在「`done` 里有值」；`sources` 当初也补过渲染层，本次 `sections` 是同型反例。
 - **关联**：BUG-057（透传/落库已修，渲染层由本条承接）、IMP-021。
 
