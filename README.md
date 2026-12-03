@@ -2,6 +2,8 @@
 
 > 团队「海底小纵队」· 福州大学 2026 秋软件工程课程项目
 
+**在线访问**：<http://43.138.237.225:8080>（注册 / 登录 / 游客体验；电脑与手机浏览器均可使用）
+
 ## 项目简介
 
 本项目旨在开发一个膳食搭配智能体，以对话为唯一入口，提供食谱搭配、膳食报告、营养咨询等个性化功能，帮助用户依据自身身体参数与健康目标，获得结构清晰、有依据、可长期坚持的膳食方案。
@@ -13,7 +15,7 @@
 | 层     | 技术                                                       |
 | ------ | ---------------------------------------------------------- |
 | 前端   | Vue 3 + Vite + Element Plus + Pinia + Vue Router + Axios   |
-| 后端   | FastAPI（Python 3.13）                                     |
+| 后端   | FastAPI（Python 3.12+）                                    |
 | Agent  | FastAPI + DeepSeek（OpenAI 兼容 SDK），意图路由 + 工具编排 |
 | 数据库 | PostgreSQL 18 + pgvector 0.8                               |
 | 测试   | pytest 契约断言 + Playwright UI 冒烟                       |
@@ -40,10 +42,10 @@
 | [frontend/](frontend/) | 前端界面（Vue 3 + Vite）：对话流 + schema 渲染器 + 右侧四面板 + 轻量档案                            |
 | [backend/](backend/)   | 后端服务（FastAPI，:8000）：REST + SSE、规则引擎、RAG、数据访问层                                   |
 | [agent/](agent/)       | 对话 Agent 服务（:8001）：意图路由 + 工具编排 + 输出契约                                            |
-| [database/](database/) | 数据库交付包 v1.2r4（128 食材 / 120 菜 / 43 知识库 / 19 条已启用反向营养映射 / 9 条已审核疾病规则） |
+| [database/](database/) | 数据库脚本与交付材料（222 道菜 / 132 种食材 / 43 篇知识库 / 19 条反向营养映射 / 9 条疾病规则）      |
 | [docker/](docker/)     | PostgreSQL 18 + pgvector 镜像，一键起库，空卷自动建库                                               |
+| [deploy/](deploy/)     | 生产部署配置（四服务 Compose / Nginx / 备份 / 健康检查 / 更新回滚）                                  |
 | [tests/](tests/)       | 契约断言自动化测试                                                                                  |
-| [deploy/](deploy/)     | 部署运维配置（历史；一键起库已迁至 docker/）                                                        |
 | [docs/](docs/)         | 各次作业材料 + 测试资产                                                                             |
 
 根目录脚本：
@@ -56,7 +58,7 @@
 ### 环境要求
 
 - Docker Desktop（用于启动数据库容器 `diet-agent-db`）
-- Python 3.13（后端与 Agent 共用根目录 `.venv`）
+- Python 3.12+（后端与 Agent 共用根目录 `.venv`）
 - Node.js（前端构建与开发）
 
 ### 启动步骤
@@ -86,7 +88,7 @@ npm run dev
 | 数据库（Docker 容器 `diet-agent-db`） | 5432 | `docker compose ps`（healthy）                               |
 | 后端                                    | 8000 | `http://127.0.0.1:8000/api/health`（status=ok, database=ok） |
 | Agent                                   | 8001 | `http://127.0.0.1:8001/health`（llm=true）                   |
-| 前端                                    | 5174 | `http://127.0.0.1:5174`                                      |
+| 前端                                    | 5173 | `http://127.0.0.1:5173`                                      |
 
 > 前端默认已接真实后端（[frontend/.env.development](frontend/.env.development) `VITE_USE_MOCK=false` + `VITE_API_BASE=http://127.0.0.1:8000`）；不装后端时可改回 `true` 走内置 Mock。
 
@@ -106,20 +108,34 @@ npm run dev
 
 > 旧版「离线签发 JWT + 手动注入 localStorage」的方式已废弃；旧 token 可通过 `/api/auth/me` 识别并回到登录页。
 
+## 部署
+
+生产环境采用 [deploy/](deploy/) 下的 Docker Compose 四服务（db / backend / agent / frontend），Nginx 托管前端并反向代理 `/api`，公网仅暴露 `8080`；数据库、后端与 Agent 端口均不对外。
+
+- 公网入口：<http://43.138.237.225:8080>
+- 移动端访问：手机浏览器直接打开上述地址，建议竖屏使用。
+- 部署与运维说明：[deploy/README.md](deploy/README.md)
+- Agent 的多轮方案上下文保存在进程内存，只能单副本、单 worker，不可水平扩容。
+
+移动端可扫码进入：
+
+<img src="docs/膳宝-二维码.png" alt="膳宝二维码" width="180">
+
 ## 作业材料（docs/）
 
 | 目录                                    | 作业                                       | 内容                                               |
 | --------------------------------------- | ------------------------------------------ | -------------------------------------------------- |
 | [docs/assignment_1/](docs/assignment_1/) | 第一次作业：团队展示 + 选题报告 + 需求分析 | 需求分析文档、用户调研、智能体定制对比、答辩 PPT   |
 | [docs/assignment_2/](docs/assignment_2/) | 第二次作业：原型设计 + 概要设计            | 系统/数据库设计说明书、数据库交付包 v1.1、原型链接 |
+| [docs/assignment_3/](docs/assignment_3/) | 第三次作业：答辩材料                       | 答辩 PPT、演示视频                                 |
 
-测试资产在 [docs/testing/](docs/testing/)：测试计划、测试报告、116 条用例 + 缺陷清单（xlsx）、离线自动化断言。
+测试资产在 [docs/testing/](docs/testing/)：测试计划、测试报告、用例与缺陷清单（xlsx）、离线自动化断言。
 
 ## 数据库交付包（database/）
 
-数据库交付包 v1.2r4：128 食材 / 120 菜 / 43 篇知识库 / 19 条已启用反向营养映射 / 9 条已审核疾病规则（7 条生效）/ 4 病种字典。
+数据库交付包（当前基线）：132 种食材 / 222 道菜（179 普通菜 + 43 少盐变体）/ 43 篇知识库 / 19 条已启用反向营养映射 / 9 条已审核疾病规则（7 条生效）/ 4 病种字典。
 
 - 交付说明：[database/07_数据库交付说明.md](database/07_数据库交付说明.md)
 - 空库恢复与复跑：[database/08_空库恢复与复跑说明.md](database/08_空库恢复与复跑说明.md)
 - 本轮审核记录与口径：[database/44_本轮审核记录与口径说明_v1.2r4.md](database/44_本轮审核记录与口径说明_v1.2r4.md)
-- 一键起库（[docker/](docker/)）：空数据卷首次启动自动建成 v1.2r4 合并版库并跑完三套验收（04 + 22 + 43），约 10 秒。
+- 一键起库（[docker/](docker/)）：空数据卷首次启动自动建成合并版库并跑完验收，约 10 秒。
