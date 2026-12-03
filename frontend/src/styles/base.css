@@ -3980,4 +3980,80 @@ button {
   .modal-mask {
     padding: 12px;
   }
+
+  /* ============ 周食谱卡：手机端重排（桌面保持原横排） ============ */
+  /* 副标题不再从「本方案合计」中间断行；左右 padding 收 4px 给内容让位 */
+  .recipe-card .card-head {
+    padding: 14px 16px;
+    gap: 10px;
+  }
+
+  .recipe-card .card-head > div:first-child {
+    min-width: 0;
+  }
+
+  .recipe-card .card-sub {
+    line-height: 1.55;
+    word-break: keep-all;
+  }
+
+  .recipe-card .card-foot {
+    padding: 14px 16px;
+  }
+
+  /* 日期头改两行：第一行 日期 + 份数 + 箭头，第二行当日热量独占 */
+  .recipe-card .week-day-head {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 12px 16px;
+  }
+
+  .recipe-card .wd-date {
+    min-width: 56px;
+  }
+
+  .recipe-card .wd-counts {
+    gap: 6px;
+  }
+
+  .recipe-card .wd-kcal {
+    order: 4;
+    flex: 0 0 100%;
+    white-space: normal;
+    font-size: 12px;
+  }
+
+  .recipe-card .wd-chevron {
+    order: 3;
+    margin-left: auto;
+  }
+
+  .recipe-card .week-day-body {
+    padding: 2px 16px 14px;
+  }
+
+  /* 展开餐次改上下结构：菜名整行，热量/换一换放下一行 */
+  .recipe-card .wd-meal {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .recipe-card .wd-meal-main {
+    width: 100%;
+  }
+
+  .recipe-card .wd-meal-side {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    margin-right: 0;
+    gap: 10px;
+  }
+
+  .recipe-card .wd-meal-kcal {
+    white-space: nowrap;
+  }
 }
