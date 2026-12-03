@@ -13,7 +13,7 @@ BACKUP_DIR="${BACKUP_DIR:-/home/ubuntu/diet-backups}"
 [ -f "$MANIFEST" ] || { echo "[migrate] 缺少 $MANIFEST" >&2; exit 2; }
 cd "$SCRIPT_DIR"
 
-psql_q() { docker compose exec -T db psql -U postgres -d diet_agent -t -A -c "$1" 2>/dev/null | tr -d '\r'; }
+psql_q() { docker compose exec -T db psql -U postgres -d diet_agent -t -A -c "$1" </dev/null 2>/dev/null | tr -d '\r'; }
 
 if [ "$(psql_q "SELECT to_regclass('audit.schema_migration') IS NOT NULL;")" != "t" ]; then
   echo "[migrate] audit.schema_migration 不存在，无法做迁移检查" >&2

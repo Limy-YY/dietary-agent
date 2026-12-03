@@ -6,7 +6,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-psql_q() { docker compose exec -T db psql -U postgres -d diet_agent -t -A -c "$1" 2>/dev/null | tr -d '\r'; }
+psql_q() { docker compose exec -T db psql -U postgres -d diet_agent -t -A -c "$1" </dev/null 2>/dev/null | tr -d '\r'; }
 
 fail=0
 check_eq() { # name expected actual
