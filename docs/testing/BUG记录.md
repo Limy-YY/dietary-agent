@@ -78,6 +78,13 @@
 | BUG-064 | 游客无档案时「个人档案」骨架屏常驻（未建档被当成加载中） | 前端 profile store / 档案弹窗 | 已修（2026-12-02） |
 | BUG-065 | 刷新页面后当前会话聊天记录消失，点左侧会话才恢复（会话列表并发拉取覆盖已加载会话） | 前端 chat store | 已修（2026-12-02） |
 | BUG-074 | 「为什么这样搭」done.sections 有值但前端不渲染，正文只剩引导语 | 前端对话渲染 / IMP-021 收口 | 已修（2026-12-02） |
+| BUG-075 | 部署源码目录 `/home/ubuntu/diet-agent-git` 意外消失，容器仍在运行 | 部署/运维 | 已恢复（2026-12-03） |
+| BUG-076 | 清理 crontab 时 `set -e` + `grep -v` 返回非零，导致 crontab 被清空 | 部署/运维 | 已修复（2026-12-03） |
+| BUG-077 | 服务器从 GitHub clone 仓库超时，阻塞部署 | 部署网络 | 已绕行（裸仓库 + SSH，2026-12-03） |
+| BUG-078 | SSH 22 超时（sshd 正常监听），8080 正常 | 网络/云安全组 | 已绕行（SSH 443，2026-12-03） |
+| BUG-079 | 旧备份 cron 指向已改名目录，任务会静默失败 | 部署/运维 | 已修复（2026-12-03） |
+| BUG-080 | 部署 `.env` 缺 `DEEPSEEK_BASE_URL`（本地有、部署无） | 部署配置 | 已修复（2026-12-03） |
+| BUG-081 | 新账号首登 `GET /api/profile` 404 被误认为故障 | 前端/契约口径 | 非缺陷，口径已补充（2026-12-03） |
 
 ---
 
@@ -855,3 +862,66 @@
 - **验证（2026-12-02 真实浏览器）**：游客建档 →「今天吃什么三餐」→「为什么这样搭配」，页面渲染 3 节 / 9 条要点；折叠/展开正常，锚点 hash `#sec-msg_...-0`；`structured_output.sections` 落库 3 节；刷新后从历史还原 3 节；`npm run build` 通过。
 - **口径补充**：A10/A12 这类跨层字段，验收必须落到「页面上看得见」，不能停在「`done` 里有值」；`sources` 当初也补过渲染层，本次 `sections` 是同型反例。
 - **关联**：BUG-057（透传/落库已修，渲染层由本条承接）、IMP-021。
+
+## BUG-075 · 部署源码目录意外消失，容器仍在运行
+
+- **现象**：2026-12-03 发现 `/home/ubuntu/diet-agent-git` 不存在；`docker compose ls` 仍指向该目录的 `docker-compose.yml`，但文件已没了；站点 8080 仍健康（容器基于已构建镜像继续运行）；`update.sh` 与每日备份 cron 的路径失效。
+- **层面**：部署/运维。
+- **根因**：未确认（可能误删、清理脚本或人为操作）。裸仓库 `/home/ubuntu/diet-agent.git` 与旧目录 `/home/ubuntu/diet-agent-old` 尚在。
+- **状态**：已恢复（2026-12-03）。
+- **处理**：从裸仓库本地 clone 恢复目录 → 从 `diet-agent-old` 复制 `deploy/.env`/`backups` → 从 GitHub 增量 fetch 3 个新提交 → `git push origin` 同步裸仓库 → `docker compose up -d --build`；重建 `update.sh`。
+- **改进**：见 IMP-098（健康检查）、IMP-102（回滚 tag）。
+
+## BUG-076 · 清理 crontab 时 `set -e` + `grep -v` 返回非零，导致 crontab 被清空
+
+- **现象**：手工合并 cron 后 `crontab -l` 为空，每日备份任务丢失。
+- **层面**：部署/运维。
+- **根因**：`crontab -l | grep -v ...` 在无匹配行时 `grep` 退出码为 1；外层 `set -e` 使子 shell 在 `echo` 新条目前退出，`crontab -` 收到空输入。
+- **状态**：已修复（2026-12-03）。
+- **处理**：改用 `crontab /tmp/diet-cron` 直接写入单条任务；`backup-db.sh` 已实际运行成功。
+- **改进**：见 IMP-099（cron 单入口）、IMP-105（监控）。
+
+## BUG-077 · 服务器从 GitHub clone 仓库超时，阻塞部署
+
+- **现象**：`git clone` 与 `git clone --depth 1` 都在 `Cloning into...` 后长时间无进展；`git ls-remote` 正常。
+- **层面**：部署网络。
+- **根因**：腾讯云到 GitHub 的大对象传输慢/不稳定；浅克隆也未能完成。
+- **状态**：已绕行（2026-12-03）。
+- **处理**：服务器 `git init --bare /home/ubuntu/diet-agent.git`，本地通过 SSH `git push deploy` 直推；工作目录从裸仓库本地 clone；GitHub 仅作代码托管/增量备份。
+- **改进**：见 IMP-097。
+
+## BUG-078 · SSH 22 超时（sshd 正常监听），8080 正常
+
+- **现象**：本地 `ssh 43.138.237.225:22` 超时；`ss` 显示 `sshd` 监听 `0.0.0.0:22`；公网 8080 健康。
+- **层面**：网络/云安全组。
+- **根因**：云安全组或本地网络阻断 22（未最终确认）。
+- **状态**：已绕行（2026-12-03）。
+- **处理**：`/etc/ssh/sshd_config.d/443.conf` 增加 `Port 443`，安全组放行 443；本地 `deploy` remote 改为 `ssh://...:443/...`；22 保留备用。
+- **改进**：见 IMP-104。
+
+## BUG-079 · 旧备份 cron 指向已改名目录，任务会静默失败
+
+- **现象**：crontab 仍为 `cd /home/ubuntu/diet-agent/deploy && ... backup-db.sh`，但目录已改名为 `diet-agent-git`；任务每天会失败且无告警。
+- **层面**：部署/运维。
+- **根因**：目录重命名后未同步 cron；同时存在 `backup-daily.sh` 重复任务。
+- **状态**：已修复（2026-12-03）。
+- **处理**：cron 改为 `/home/ubuntu/diet-agent-git/deploy` + `BACKUP_DIR=/home/ubuntu/diet-backups`；删除重复任务；手动跑一次并做恢复演练（43 张表）。
+- **改进**：见 IMP-099。
+
+## BUG-080 · 部署 `.env` 缺 `DEEPSEEK_BASE_URL`
+
+- **现象**：本地 `agent/.env` 有 `DEEPSEEK_BASE_URL`，但 `deploy/.env` 与 compose 未带；容器回落到默认 `https://api.deepseek.com`。
+- **层面**：部署配置。
+- **根因**：从本地 `.env` 生成 deploy env 时只拷贝了 key/model，未做键集合对齐。
+- **状态**：已修复（2026-12-03）。
+- **处理**：compose 增加 `DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}`，`.env.example` 补键；本次默认值与本地一致，无需重启。
+- **改进**：见 IMP-100。
+
+## BUG-081 · 新账号首登 `GET /api/profile` 404 被误认为故障
+
+- **现象**：登录/游客进入后控制台报 `:8080/api/profile 404`，用户以为部署坏了。
+- **层面**：前端/契约口径。
+- **根因**：后端按契约用 `1004`/404 表示「档案不存在」，前端按空态处理并显示「现在建档」；浏览器仍会记录网络 404；部署说明未提前说明。
+- **状态**：非缺陷，口径已补充（2026-12-03）。
+- **处理**：部署说明/验收清单注明「首次登录需建档，404 属预期」；前端空态已有「现在建档」按钮。
+- **改进**：见 IMP-103。

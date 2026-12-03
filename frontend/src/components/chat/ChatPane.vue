@@ -22,7 +22,7 @@
       <span class="model-desc">膳食智能体</span>
     </div>
 
-    <span class="badge">AI 已读取档案</span>
+    <span class="badge">{{ profile.hasProfile ? 'AI 已读取档案' : '待完善档案' }}</span>
 
     <button
       v-if="isMobile"
@@ -75,11 +75,13 @@ import ChatComposer from './ChatComposer.vue'
 import WelcomeScreen from './WelcomeScreen.vue'
 import { useChatStore } from '@/stores/chat.js'
 import { usePanelStore } from '@/stores/panel.js'
+import { useProfileStore } from '@/stores/profile.js'
 import { useMobileNav } from '@/composables/useMobileNav.js'
 import logo from '@/assets/logo.jpg'
 
 const chat = useChatStore()
 const panel = usePanelStore()
+const profile = useProfileStore()
 const { isMobile, drawerOpen, toolsOpen, openDrawer, openTools } = useMobileNav()
 const scrollEl = ref(null)
 const autoStick = ref(true)

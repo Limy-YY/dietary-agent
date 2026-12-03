@@ -27,7 +27,7 @@
       <!-- 确认无档案（游客 / 新注册用户首次进入） -->
       <div v-else-if="!profile.hasProfile" class="profile-empty">
         <p class="pe-title">还没有个人档案</p>
-        <p class="pe-sub">补充性别、年龄、身高、体重与健康目标后，膳宝才能按你的情况配餐。</p>
+        <p class="pe-sub">补充性别、年龄、身高、体重与健康目标后，膳宝才能按你的情况配餐。首次使用或刚注册/游客进入时为空属正常。</p>
         <el-button type="primary" @click="enterEdit">现在建档</el-button>
       </div>
 
