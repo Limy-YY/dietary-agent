@@ -469,6 +469,403 @@ def _profile_missing_fields(p: dict) -> list[str]:
     return missing
 
 
+# ---------------------------------------------------------------- 档案抽取 / 草稿合并
+
+#: 触发「从对话里抽取档案」的信号词。已有档案的用户只有命中这些词才额外抽一次，
+#: 避免每轮闲聊都多一次 LLM 调用；无档案用户由更宽的条件触发（见 _capture_profile_draft）。
+_PROFILE_SIGNAL_RE = re.compile(
+    r"(?:男|女)性?|\d{1,3}\s*岁|\d{2,3}\s*(?:cm|厘米|公分)|\d{2,3}\s*(?:kg|公斤|斤)|"
+    r"减脂|减肥|减重|增肌|控糖|血糖|维持|养胃|肠胃|调理|"
+    r"过敏|不耐受|忌口|高血压|血压|高血脂|血脂|高脂|痛风|尿酸|糖尿病|"
+    r"建档|补录|更新(?:我的)?档案|改.{0,4}(?:体重|身高|目标)"
+)
+
+_GOAL_LABELS = {
+    "maintain": "维持",
+    "fat_loss": "减脂",
+    "muscle_gain": "增肌",
+    "glucose_control": "控糖",
+    "digestive_health": "改善肠胃",
+}
+_GOAL_ALIASES = {
+    "维持": "maintain", "保持": "maintain", "均衡": "maintain",
+    "减脂": "fat_loss", "减肥": "fat_loss", "减重": "fat_loss",
+    "增肌": "muscle_gain", "增重": "muscle_gain",
+    "控糖": "glucose_control", "血糖": "glucose_control", "降糖": "glucose_control",
+    "改善肠胃": "digestive_health", "养胃": "digestive_health",
+    "肠胃": "digestive_health", "调理": "digestive_health",
+}
+
+_ACTIVITY_LABELS = {
+    "久坐少动": "久坐少动", "久坐": "久坐少动", "少动": "久坐少动", "不运动": "久坐少动",
+    "轻度活动": "轻度活动", "轻度": "轻度活动",
+    "中度活动": "中度活动", "中度": "中度活动",
+    "重度活动": "重度活动", "重度": "重度活动",
+}
+
+#: 库内病种字典（core.health_condition）冻结的四个 id；中文说法必须映射到这里，
+#: 否则后端 _check_conditions 会 422（BUG-036 的静默失败来源）。
+_CONDITION_IDS = ("hypertension", "diabetes", "hyperlipidemia", "gout")
+_CONDITION_LABELS = {
+    "hypertension": "高血压",
+    "diabetes": "糖尿病",
+    "hyperlipidemia": "高血脂",
+    "gout": "痛风",
+}
+_CONDITION_ALIASES = {
+    "高血压": "hypertension", "血压高": "hypertension", "高血压史": "hypertension",
+    "糖尿病": "diabetes", "高血糖": "diabetes",
+    "高血脂": "hyperlipidemia", "血脂异常": "hyperlipidemia",
+    "高脂血症": "hyperlipidemia", "血脂高": "hyperlipidemia",
+    "痛风": "gout", "高尿酸": "gout", "痛风史": "gout", "高尿酸血症": "gout",
+}
+_CONDITION_STATUS = ("confirmed", "suspected", "unknown")
+
+#: 常见过敏原词表（与规则引擎 ALLERGEN_ALIASES 的取值对齐），用于确定性兜底抽取。
+_ALLERGEN_WORDS = (
+    "海鲜", "鱼类", "虾", "蟹", "贝类", "软体贝类",
+    "大豆", "黄豆", "鸡蛋", "牛奶", "乳制品", "麸质", "小麦",
+    "花生", "坚果", "芝麻",
+)
+
+#: 档案抽取提示词：只抽用户明确陈述过的字段，疾病落到库内 id。
+_PROFILE_EXTRACT_SYSTEM = (
+    "你是用户膳食档案的信息抽取器。只抽取用户本人明确陈述过的档案字段，只返回 JSON。\n"
+    "采信规则：\n"
+    "1) 只采信「用户」说过的话；「助手」说的「已记下 / 我记住了」不算用户提供，不得据此填写。\n"
+    "2) 疑问句、假设句、知识问答（如「高血压能吃咸菜吗」「痛风应该注意什么」）"
+    "不是用户本人患病陈述，不得填入 conditions。\n"
+    "3) 没提到的字段一律 null；绝不猜、绝不用 0 占位。\n"
+    "字段与取值：\n"
+    '- gender: "男"|"女"|null\n'
+    "- age: 10~100 的整数；height_cm: 120~220；weight_kg: 30~200\n"
+    "- goal_code: maintain|fat_loss|muscle_gain|glucose_control|digestive_health\n"
+    "- activity_level: 久坐少动|轻度活动|中度活动|重度活动\n"
+    "- allergies: 字符串数组，用常见过敏原名（海鲜、大豆、鸡蛋、牛奶、麸质、花生、坚果、虾、蟹、贝类）；没有则 null\n"
+    "- conditions: 对象，键只能是 hypertension(高血压) / diabetes(糖尿病) / "
+    "hyperlipidemia(高血脂) / gout(痛风、高尿酸)，值为 "
+    '{"status":"confirmed|suspected|unknown"}；明确说「有 / 确诊 / 查出 / 病史」用 confirmed，'
+    "「好像 / 怀疑 / 偏高」用 suspected；没有则 null\n"
+    "- name: 用户自称的称呼，没有则 null\n"
+    "输出示例："
+    '{"gender":"男","age":28,"height_cm":175,"weight_kg":80,'
+    '"goal_code":"fat_loss","activity_level":"久坐少动",'
+    '"allergies":["海鲜","大豆"],'
+    '"conditions":{"hypertension":{"status":"confirmed"},'
+    '"hyperlipidemia":{"status":"confirmed"},"gout":{"status":"confirmed"}},"name":null}'
+)
+
+
+def _num(value, *, kind=float):
+    """把 28 / "28岁" / "175cm" 这类值收敛成数字；无法识别返回 None。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return value
+    match = re.search(r"\d+(?:\.\d+)?", str(value))
+    if not match:
+        return None
+    try:
+        return kind(match.group(0))
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalize_profile_patch(raw: dict | None) -> dict:
+    """把分类器 / 抽取器给的档案增量收敛成后端可写入的形状，只保留非空字段。"""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+
+    gender = str(raw.get("gender") or "").strip()
+    if gender in ("男", "女"):
+        out["gender"] = gender
+
+    age = _num(raw.get("age"), kind=int)
+    if age is not None and 10 <= age <= 100:
+        out["age"] = int(age)
+    height = _num(raw.get("height_cm"), kind=float)
+    if height is not None and 120 <= height <= 220:
+        out["height_cm"] = float(height)
+    weight = _num(raw.get("weight_kg"), kind=float)
+    if weight is not None and 30 <= weight <= 200:
+        out["weight_kg"] = float(weight)
+
+    goal = str(raw.get("goal_code") or "").strip()
+    if goal:
+        goal_norm = _GOAL_ALIASES.get(goal) or (goal if goal in _GOAL_LABELS else "")
+        if goal_norm:
+            out["goal_code"] = goal_norm
+
+    activity = str(raw.get("activity_level") or "").strip()
+    if activity and activity in _ACTIVITY_LABELS:
+        out["activity_level"] = _ACTIVITY_LABELS[activity]
+
+    allergies = raw.get("allergies")
+    if isinstance(allergies, str):
+        allergies = re.split(r"[、,，/;；\s]+", allergies)
+    if isinstance(allergies, list):
+        cleaned: list[str] = []
+        for item in allergies:
+            name = str(item or "").strip()
+            if name and name not in ("无", "没有", "null", "None") and name not in cleaned:
+                cleaned.append(name)
+        if cleaned:
+            out["allergies"] = cleaned
+
+    conditions = raw.get("conditions")
+    cond_out: dict[str, dict] = {}
+    if isinstance(conditions, dict):
+        for key, detail in conditions.items():
+            cid = _CONDITION_ALIASES.get(str(key).strip(), str(key).strip())
+            if cid not in _CONDITION_IDS:
+                continue
+            status = "confirmed"
+            if isinstance(detail, dict):
+                status = str(detail.get("status") or "confirmed").strip()
+            elif isinstance(detail, str) and detail.strip():
+                status = detail.strip()
+            if status not in _CONDITION_STATUS:
+                status = "confirmed"
+            cond_out[cid] = {"status": status}
+    elif isinstance(conditions, list):
+        for key in conditions:
+            cid = _CONDITION_ALIASES.get(str(key).strip(), str(key).strip())
+            if cid in _CONDITION_IDS:
+                cond_out[cid] = {"status": "confirmed"}
+    if cond_out:
+        out["conditions"] = cond_out
+
+    name = str(raw.get("name") or "").strip()
+    if name:
+        out["name"] = name
+    return out
+
+
+def _merge_profile_patch(base: dict | None, patch: dict | None) -> dict:
+    """把增量合并进已有档案 / 草稿：allergies 取并集、conditions 逐键覆盖，不整块清空。"""
+    merged = dict(base or {})
+    for key, value in (patch or {}).items():
+        if value is None or value == "" or value == [] or value == {}:
+            continue
+        if key == "allergies":
+            current = list(merged.get("allergies") or [])
+            for item in value:
+                if item not in current:
+                    current.append(item)
+            merged["allergies"] = current
+        elif key == "conditions":
+            current = dict(merged.get("conditions") or {})
+            current.update(value)
+            merged["conditions"] = current
+        else:
+            merged[key] = value
+    return merged
+
+
+def _regex_profile_patch(message: str) -> dict:
+    """确定性兜底抽取：LLM 抽取失败 / 抖动时，也能把消息里明写的指标落进草稿。"""
+    text = message or ""
+    patch: dict = {}
+
+    match = re.search(r"(?:性别[:：]?\s*)?(男|女)(?:性)?", text)
+    if match:
+        patch["gender"] = match.group(1)
+    # 表单式短回复：「男，28，175，80，减脂」——无单位，只在性别后紧跟三个数字时按
+    # 年龄 / 身高 / 体重理解。有单位的写法由下面的正则优先覆盖。
+    form = re.search(r"(男|女)[，,、\s]+(\d{1,3})[，,、\s]+(\d{2,3})[，,、\s]+(\d{2,3})", text)
+    if form:
+        patch["gender"] = form.group(1)
+        patch["age"] = form.group(2)
+        patch["height_cm"] = form.group(3)
+        patch["weight_kg"] = form.group(4)
+    match = re.search(r"(\d{1,3}(?:\.\d+)?)\s*岁", text)
+    if match:
+        patch["age"] = match.group(1)
+    match = re.search(r"(\d{2,3}(?:\.\d+)?)\s*(?:cm|厘米|公分|CM)", text, re.IGNORECASE)
+    if match:
+        patch["height_cm"] = match.group(1)
+    match = re.search(r"(\d{2,3}(?:\.\d+)?)\s*(?:kg|KG|公斤)", text)
+    if match:
+        patch["weight_kg"] = match.group(1)
+    else:
+        match = re.search(r"(\d{2,3}(?:\.\d+)?)\s*斤", text)
+        if match:
+            patch["weight_kg"] = str(float(match.group(1)) / 2)
+
+    for word, code in _GOAL_ALIASES.items():
+        if word in text:
+            patch["goal_code"] = code
+            break
+    for word, level in _ACTIVITY_LABELS.items():
+        if word in text:
+            patch["activity_level"] = level
+            break
+
+    question = bool(re.search(r"[吗？?]|能不能|可以吃|能吃|怎么吃|注意什么", text))
+    declarative = bool(re.search(r"(?<!没)有|患|确诊|查出|病史|史", text))
+
+    # 「海鲜和大豆过敏」→ ["海鲜","大豆"]；疑问句不当作过敏陈述。
+    if not question or declarative:
+        found_allergens: list[str] = []
+        for clause in re.split(r"[，。；;！!\n]", text):
+            if "过敏" not in clause:
+                continue
+            known = [w for w in _ALLERGEN_WORDS if w in clause]
+            # 「鸡蛋」命中时不再重复记「蛋」这类被覆盖的短词（词表已避免「蛋」）。
+            known = [w for w in known if not any(w != other and w in other for other in known)]
+            if known:
+                found_allergens.extend(w for w in known if w not in found_allergens)
+                continue
+            # 词表未覆盖的过敏原（如「芒果」）：取「过敏」前的一段，过滤否定/程度词。
+            raw = re.sub(r"过敏.*$", "", clause)
+            raw = re.sub(r"^(?:我|本人|对|还|也|都|有|和|及|与|[、\s])+", "", raw)
+            for item in re.split(r"[、,，/;；]|和|及|与", raw):
+                item = item.strip()
+                if (item and len(item) <= 12
+                        and not re.search(r"不|没|未|明确|严重|轻微|可能|都是", item)
+                        and item not in found_allergens):
+                    found_allergens.append(item)
+        if found_allergens:
+            patch["allergies"] = found_allergens
+
+    cond: dict[str, dict] = {}
+    if not question or declarative:
+        for alias, cid in _CONDITION_ALIASES.items():
+            if alias not in text:
+                continue
+            if declarative:
+                cond[cid] = {"status": "confirmed"}
+            elif re.search(r"偏高|疑似|怀疑|好像", text):
+                cond[cid] = {"status": "suspected"}
+    if cond:
+        patch["conditions"] = cond
+    return _normalize_profile_patch(patch)
+
+
+def _extract_profile_patch(message: str, history: list | None, existing: dict | None) -> dict:
+    """从「最近历史 + 当前消息 + 已有档案」抽一轮档案增量（LLM，失败回退空）。"""
+    lines: list[str] = []
+    for item in (history or [])[-8:]:
+        role = (item.get("role") or "").strip()
+        content = str(item.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            lines.append(("用户：" if role == "user" else "助手：") + content[:600])
+    prompt = (
+        "最近对话（按时间正序）：\n" + ("\n".join(lines) or "（无）")
+        + "\n\n已有档案（只读，用来避免重复追问）："
+        + json.dumps(existing or {}, ensure_ascii=False)
+        + "\n\n当前用户消息：" + (message or "")
+        + "\n\n请只输出 JSON。"
+    )
+    data = _llm_json(_PROFILE_EXTRACT_SYSTEM, prompt, {}, temperature=0)
+    return _normalize_profile_patch(data)
+
+
+def _capture_profile_draft(st: dict, profile: dict | None, message: str,
+                           history: list | None, kind: str) -> tuple[dict | None, dict]:
+    """本轮抽到的档案增量合并进 state['_profile_draft']。
+
+    返回 (仍在生效的档案, 本轮增量)。已有档案时返回原档案，是否落库由调用方决定。
+    """
+    draft = (st.get("_profile_draft") if isinstance(st, dict) else None) or {}
+    signal = bool(_PROFILE_SIGNAL_RE.search(message or ""))
+    if profile is None:
+        if not (signal or kind in _PLAN_INTENTS or kind == "profile_build" or draft):
+            return profile, {}
+    elif not (signal or kind == "profile_build"):
+        return profile, {}
+
+    patch = _merge_profile_patch(
+        _regex_profile_patch(message),
+        _extract_profile_patch(message, history, profile or draft),
+    )
+    if not patch:
+        return profile, {}
+    # 已有档案时，只把「陈述句」里的增量放进草稿，避免把知识问答里的疾病名
+    #（「高血压能吃咸菜吗」）沉淀成档案。
+    if profile is not None and not (kind == "profile_build" or _patch_is_trusted(message, patch)):
+        return profile, {}
+    st["_profile_draft"] = _merge_profile_patch(profile or draft, patch)
+    return profile, patch
+
+
+def _patch_is_trusted(message: str, patch: dict) -> bool:
+    """已有档案的自动写回护栏：只采信陈述句，避免把「高血压能吃X吗」写成确诊。"""
+    text = message or ""
+    if patch.get("allergies") and re.search(r"过敏|不耐受", text):
+        return True
+    if patch.get("conditions") and re.search(r"(?<!没)有|患|确诊|查出|病史|史", text):
+        return True
+    if any(key in patch for key in ("gender", "age", "height_cm", "weight_kg",
+                                    "goal_code", "activity_level")):
+        return bool(re.search(r"\d|男|女|减脂|减肥|增肌|控糖|维持|久坐|活动", text))
+    return False
+
+
+def _profile_clarify_text(draft: dict | None, missing: list[str]) -> str:
+    """由代码生成追问文案：只列草稿里真实存在的字段，缺什么问什么。"""
+    data = draft or {}
+    labels = {"gender": "性别", "age": "年龄", "height_cm": "身高",
+              "weight_kg": "体重", "goal_code": "健康目标"}
+    asks = "、".join(labels.get(key, key) for key in missing)
+    got: list[str] = []
+    if data.get("gender"):
+        got.append(str(data["gender"]))
+    if data.get("age"):
+        got.append(f"{data['age']}岁")
+    if data.get("height_cm"):
+        height = _num(data["height_cm"])
+        got.append(f"{height:g}cm" if height is not None else str(data["height_cm"]))
+    if data.get("weight_kg"):
+        weight = _num(data["weight_kg"])
+        got.append(f"{weight:g}kg" if weight is not None else str(data["weight_kg"]))
+    if data.get("activity_level"):
+        got.append(str(data["activity_level"]))
+    if data.get("goal_code"):
+        got.append(_GOAL_LABELS.get(data["goal_code"], str(data["goal_code"])))
+    if data.get("allergies"):
+        got.append("过敏 " + "、".join(str(a) for a in data["allergies"]))
+    if data.get("conditions"):
+        names = [_CONDITION_LABELS.get(c, c) for c in data["conditions"]]
+        got.append("疾病 " + "、".join(names))
+    if got:
+        return f"已记下：{'、'.join(got)}。建档还差：{asks}。补充后我就为你建档配餐。"
+    return f"建档还差这些信息：{asks}。补充后我再为你建档配餐。"
+
+
+def _persist_profile_from_patch(user_id: str, patch: dict,
+                                existing: dict | None = None) -> tuple[dict | None, str]:
+    """合并式写档：先与已有档案合并，再整行 upsert，避免部分字段覆盖掉过敏 / 疾病。"""
+    merged = _merge_profile_patch(existing or {}, patch)
+    if _profile_missing_fields(merged):
+        return None, user_id
+    name = str(merged.get("name") or "").strip()
+    if name:
+        slug = re.sub(r"[^a-z0-9]", "", name.lower())
+        new_id = f"u_{slug}" if slug else "u_" + date.today().strftime("%Y%m%d")
+    else:
+        new_id = user_id
+    try:
+        bc.upsert_profile(
+            new_id,
+            gender=merged.get("gender"), age=merged.get("age"),
+            height_cm=merged.get("height_cm"), weight_kg=merged.get("weight_kg"),
+            goal_code=merged.get("goal_code"),
+            allergies=list(merged.get("allergies") or []),
+            conditions=dict(merged.get("conditions") or {}),
+            activity_level=merged.get("activity_level") or "久坐少动",
+            extras={"name": name},
+        )
+    except Exception as exc:
+        logger.warning("档案写入失败 user=%s err=%s", user_id, exc)
+        return None, user_id
+    profile = _load_profile(new_id)
+    if profile is None:
+        logger.warning("档案写入后读取为空 user=%s", new_id)
+    return profile, new_id
+
+
 _PLAN_INTENTS = {"plan_day", "plan_week", "plan_meal", "plan_custom"}
 
 
@@ -2337,6 +2734,19 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
     kind = intent.get("intent", "chat")
     # 卡片动作（换一换/选用/确认）无需档案，跳过 _load_profile 的 REST 往返（省一次 get_profile）。
     profile = None if structured else _load_profile(user_id)
+    # P0-1：从「最近历史 + 当前消息」抽取档案增量，合并进会话草稿。
+    # 首次建档每个有效轮次都抽；已有档案只在消息带身体/疾病/过敏信号时抽。
+    patch: dict = {}
+    if not structured:
+        profile, patch = _capture_profile_draft(st, profile, message, history, kind)
+    # P0-4：已有档案时，把本轮识别到的增量合并写回（不是整行覆盖）。
+    # profile_build 由下方建档分支统一合并写一次，避免同一轮重复 upsert。
+    if (profile is not None and patch and kind != "profile_build"
+            and _patch_is_trusted(message, patch)):
+        updated, new_uid = _persist_profile_from_patch(user_id, patch, existing=profile)
+        if updated is not None:
+            profile, user_id = updated, new_uid
+            st.pop("_profile_draft", None)
     # B1：把本轮的结构化事实留给 run() 生成快捷追问，替代「对回复正文做关键词子串匹配」。
     # has_plan 用于判断「看看营养分析」这类 chip 是否有对象可看，避免点了才发现空态。
     st["_last_turn"] = {
@@ -2346,6 +2756,41 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
     }
     if not structured:
         _st("正在读取档案")
+
+    # P0-2 / P0-5：无档案时不把「追问」交给 LLM 自由发挥：
+    # 配餐请求先记住（建档后原样重放），再按草稿只追问真正缺的项；草稿齐了就直接建档继续。
+    if not structured and profile is None:
+        draft = st.get("_profile_draft") or {}
+        missing = _profile_missing_fields(draft)
+        if kind in _PLAN_INTENTS:
+            st["_pending_plan"] = {"message": message, "intent": intent}
+            if missing:
+                return {"text": _profile_clarify_text(draft, missing), "blocks": []}
+            profile, user_id = _persist_profile_from_patch(user_id, draft)
+            if profile is None:
+                return {"text": "档案信息写入未成功，请检查后再试一次。", "blocks": []}
+            st.pop("_profile_draft", None)
+            st.pop("_pending_plan", None)
+            st["_last_turn"]["has_profile"] = True
+            _st("档案已建立，继续为你配餐")
+            return _run_plan(user_id, profile, message, kind, intent, history, on_status, st, context)
+        if missing:
+            if kind == "profile_build":
+                return {"text": _profile_clarify_text(draft, missing), "blocks": []}
+        elif kind != "profile_build":
+            # 草稿已经齐了、本轮不是建档意图（如只补了一句「男」）：先建档，再重放待办配餐。
+            profile, user_id = _persist_profile_from_patch(user_id, draft)
+            if profile is not None:
+                st.pop("_profile_draft", None)
+                st["_last_turn"]["has_profile"] = True
+                pending = st.pop("_pending_plan", None)
+                if pending:
+                    _st("档案已建立，继续为你配餐")
+                    return _run_plan(
+                        user_id, profile, pending["message"],
+                        pending["intent"]["intent"], pending["intent"],
+                        history, on_status, st, context,
+                    )
 
     # ③ tool-calling 编排：配餐走 _run_plan（快路径 / 富意图 + 审查闭环）；
     # 清单 / 闲聊 / 复合请求仍走 _agent_loop 工具循环；换/选/确认/取消等按钮短语 + 报告/问答/解释走下方既有分支。
@@ -2357,42 +2802,34 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
     # 建档：用户描述自身指标
     if kind == "profile_build":
         _st("正在为你建档")
-        p = intent.get("profile") or {}
-        # 铁律 7：缺必填项逐项追问，不用 0 硬填导致后端 422 后静默吞掉（BUG-036）。
-        missing = _profile_missing_fields(p)
+        # P0-1 / P0-2：历史草稿 + 本轮分类器 patch 合并，只追问真正缺的项。
+        intent_patch = _normalize_profile_patch(intent.get("profile") or {})
+        merged = _merge_profile_patch(
+            profile or st.get("_profile_draft") or {},
+            _merge_profile_patch(st.get("_profile_draft") or {}, intent_patch),
+        )
+        missing = _profile_missing_fields(merged)
         if missing:
-            label = {"gender": "性别", "age": "年龄", "height_cm": "身高",
-                     "weight_kg": "体重", "goal_code": "健康目标"}
-            asks = "、".join(label.get(k, k) for k in missing)
-            return {"text": f"建档还差这些信息：{asks}。补充后我再为你建档配餐。", "blocks": []}
-        if p.get("name"):
-            new_id = "u_" + re.sub(r"[^a-z0-9]", "", p["name"].lower()) or "u_" + date.today().strftime("%Y%m%d")
-        else:
-            new_id = user_id
-        try:
-            bc.upsert_profile(
-                new_id,
-                gender=p.get("gender"), age=p.get("age"), height_cm=p.get("height_cm"),
-                weight_kg=p.get("weight_kg"), goal_code=p.get("goal_code"),
-                allergies=p.get("allergies") or [],
-                conditions=p.get("conditions") or {},
-                activity_level=p.get("activity_level") or "久坐少动",
-                extras={"name": p.get("name") or ""},
-            )
-            profile = _load_profile(new_id)
-            user_id = new_id
-        except Exception as exc:
-            # 不再静默吞 422：记日志，下面按 profile 为空走「追问缺项」而非假装已建档（BUG-036）。
-            logger.warning("对话建档失败 user=%s err=%s", user_id, exc)
+            st["_profile_draft"] = merged
+            return {"text": _profile_clarify_text(merged, missing), "blocks": []}
+        # P0-4：合并式写档；已有档案的过敏 / 疾病不会被空列表覆盖。
+        new_profile, new_uid = _persist_profile_from_patch(user_id, merged, existing=profile)
+        if new_profile is not None:
+            profile, user_id = new_profile, new_uid
+            st.pop("_profile_draft", None)
         if profile is None:
-            return {"text": "我还不太了解你的身体情况，可以告诉我性别、年龄、身高体重和目标吗？", "blocks": []}
+            return {"text": "档案信息写入未成功，请检查后再试一次。", "blocks": []}
         # 建档成功后档案已存在，快捷追问不应再推荐「现在建档」。
         st["_last_turn"]["has_profile"] = True
-        # 若上一条用户消息是尚未执行的配餐请求（被 clarify 追问打断），建档后直接接着生成，
-        # 省去用户再发一次「生成一日三餐」。
-        pending = _pending_plan_request(history)
+        # P0-5：优先重放被建档打断的那条配餐请求（保留原始过敏 / 疾病 / 少油少盐约束），
+        # 而不是拿「男，28，175，80，减脂」这种补录短句去配餐。
+        pending = st.pop("_pending_plan", None)
         if pending:
-            plan_msg, plan_intent = pending
+            plan_msg, plan_intent = pending["message"], pending["intent"]
+        else:
+            pending = _pending_plan_request(history)
+            plan_msg, plan_intent = pending if pending else (None, None)
+        if plan_msg and plan_intent:
             _st("档案已建立，继续为你配餐")
             return _run_plan(
                 user_id, profile, plan_msg, plan_intent["intent"],
