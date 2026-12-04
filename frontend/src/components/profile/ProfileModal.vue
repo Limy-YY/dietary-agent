@@ -346,7 +346,7 @@ const conditionLabels = computed(() => {
   })
   return m
 })
-const CONDITION_STATUS = { confirmed: '已确诊', suspected: '疑似', unknown: '未填写' }
+const CONDITION_STATUS = { confirmed: '已确诊', suspected: '疑似', unknown: '无' }
 const ALLERGY_OPTIONS = ['花生', '牛奶', '海鲜', '鸡蛋', '麸质', '无']
 const ACTIVITY_OPTIONS = [
   { value: '久坐少动', label: '久坐少动' },
@@ -392,7 +392,7 @@ const conditionList = computed(() => {
   }))
 })
 
-/** 三态下「未填写」≠「无」：只要还有未核查的疾病项就提示，避免把 unknown 误读成「无病」 */
+/** 展示层把未核查的疾病项（unknown）呈现为「无」；底层三态不变，规则引擎仍只认 confirmed */
 const hasUnknownConditions = computed(() => {
   const c = p.value.conditions || {}
   if (!conditionIds.value.length) return true
