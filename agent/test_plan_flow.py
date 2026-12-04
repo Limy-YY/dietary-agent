@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """配餐执行新路径回归：C 快路径 / 富意图映射 / 覆盖度反馈 / 多工具守卫。"""
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch
 
 import agent
@@ -107,6 +107,41 @@ class RunPlanTests(unittest.TestCase):
         gen.assert_called_once()
         self.assertEqual(result["blocks"][0]["type"], "meal_card")
         self.assertIsNotNone(result["narration"])
+
+    def test_fast_path_uses_explicit_tomorrow(self):
+        # BUG-083：正则判成 plan_day 后不能丢掉「明天」，否则方案实际排今天、正文却说明天。
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        with patch.object(agent, "_llm", return_value=object()), \
+             patch.object(agent.bc, "generate_meal_plan", return_value=_plan()) as gen, \
+             patch.object(agent, "_narrate", return_value={"messages": [], "temperature": 0.6, "fallback": "x"}):
+            agent._run_plan("u", {"user_id": "u"}, "帮我配明天的三餐", "plan_day",
+                            {"intent": "plan_day"}, None, None, {}, {})
+        kwargs = gen.call_args.kwargs
+        self.assertEqual(kwargs["start_date"], tomorrow)
+        self.assertEqual(kwargs["end_date"], tomorrow)
+
+    def test_fast_path_understands_mingri(self):
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        with patch.object(agent, "_llm", return_value=object()), \
+             patch.object(agent.bc, "generate_meal_plan", return_value=_plan()) as gen, \
+             patch.object(agent, "_narrate", return_value={"messages": [], "temperature": 0.6, "fallback": "x"}):
+            agent._run_plan("u", {"user_id": "u"}, "生成明日的一日三餐", "plan_day",
+                            {"intent": "plan_day"}, None, None, {}, {})
+        kwargs = gen.call_args.kwargs
+        self.assertEqual(kwargs["start_date"], tomorrow)
+        self.assertEqual(kwargs["end_date"], tomorrow)
+
+    def test_fast_path_week_starts_from_explicit_day(self):
+        start = (date.today() + timedelta(days=1)).isoformat()
+        end = (date.today() + timedelta(days=7)).isoformat()
+        with patch.object(agent, "_llm", return_value=object()), \
+             patch.object(agent.bc, "generate_meal_plan", return_value=_plan()) as gen, \
+             patch.object(agent, "_narrate", return_value={"messages": [], "temperature": 0.6, "fallback": "x"}):
+            agent._run_plan("u", {"user_id": "u"}, "从明天开始一周食谱", "plan_week",
+                            {"intent": "plan_week"}, None, None, {}, {})
+        kwargs = gen.call_args.kwargs
+        self.assertEqual(kwargs["start_date"], start)
+        self.assertEqual(kwargs["end_date"], end)
 
     def test_rich_path_generates_and_reviews(self):
         rich = {"scope": {"start_date": "2026-11-24", "end_date": "2026-11-30",

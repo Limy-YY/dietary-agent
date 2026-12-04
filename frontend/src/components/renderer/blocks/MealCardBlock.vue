@@ -156,10 +156,17 @@ const scope = computed(() => props.block.plan_key || props.block.scope || 'day')
 const isMultiDay = computed(() => days.value.length > 1)
 
 const title = computed(() => {
-  const base = props.block.title || (isMultiDay.value ? '📅 多日食谱' : scope.value === 'meal' ? '🍱 单餐搭配' : '🗓️ 今日食谱')
+  const base = props.block.title || (isMultiDay.value ? '📅 多日食谱' : scope.value === 'meal' ? '🍱 单餐搭配' : '🗓️ 一日三餐')
   return props.block.display_index ? `方案${props.block.display_index} · ${base}` : base
 })
-const subtitle = computed(() => props.block.subtitle || '按你的档案估算份量')
+// 单日视图原本不显示日期，标题又曾写死「今日」，导致「排明天」看起来像今天。
+// 单日标题现在自带真实日期；多日标题（一周/多日）不含日期，副标题补上日期范围（BUG-083）。
+const subtitle = computed(() => {
+  const parts = []
+  if (isMultiDay.value && props.block.date_label) parts.push(props.block.date_label)
+  if (props.block.subtitle) parts.push(props.block.subtitle)
+  return parts.join(' · ') || '按你的档案估算份量'
+})
 
 const slots = computed(() => arr(props.block.slots))
 const days = computed(() =>

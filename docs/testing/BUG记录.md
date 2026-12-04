@@ -957,3 +957,20 @@
 - **状态**：已修（2026-12-03）。
 - **修复**：ChatPane 补 `openProfile()`，并统一 ChatPane / WelcomeScreen 两个「现在建档」入口都设置 `ui.profileMode = 'edit'`、`ui.profileOpen = true` 直开编辑态，不再先展示一次空档案视图（与 ClarifyBlock 一致）。
 - **验证**：游客登录后点击问候区「现在建档」以及「开启新对话」后点欢迎页「现在建档」，均直接打开「编辑档案」弹窗（`.profile-empty` 为 0）；`npm run build` 通过。另用 SFC 编译器扫描全部组件，模板引用未定义绑定仅此一处。
+
+## BUG-084 · 「排明天的一日三餐」正文说明天、餐卡却是今天
+
+- **现象**：输入「生成明日的一日三餐」或「帮我配明天的三餐」，Agent 正文按用户话术回复「明天」，但下方餐卡标题仍显示「今日三餐」，且卡片内容实际是今天的方案；正文与卡片日期不一致。
+- **层面**：Agent 意图/日期解析（[agent.py](github仓库/agent/agent.py)、[target_resolver.py](github仓库/agent/target_resolver.py)）+ 前端卡片标题（[schema.js](github仓库/frontend/src/utils/schema.js)、[MealCardBlock.vue](github仓库/frontend/src/components/renderer/blocks/MealCardBlock.vue)）。
+- **根因**（两层独立缺陷叠加）：
+  1. **快路径丢日期**：`_regex_intent` 命中「三餐」后只返回 `plan_day`，`_fast_generate` 直接调用 `_resolve_gen_params`；后者对 `plan_day` 硬编码 `start_date = end_date = 今天`，完全不看用户原话。于是方案实际生成在今天，正文却顺着用户话术说「明天」。
+  2. **日期词表缺「明日」**：`target_resolver` 只认「今天/明天/后天」，不认「明日/次日/今日」，连确定性兜底也解析不出。
+  3. **单日标题写死**：前端 `PLAN_TITLES['日'] = '今日三餐'`，`normalizeMealCard` 又用 `planTypeTitle(planType)` 覆盖后端标题，`start_date` 明明有值却不用；单日视图本身也不显示日期。即使方案真排到明天，卡片仍写「今日」。
+- **状态**：已修（2026-12-04）。
+- **修复**：
+  - `target_resolver` 新增统一相对日期词表 `REL_DAYS`（大后天/后天/明日/次日/明天/今日/今天）与 `relative_date()`，`generation_scope`、`scope_dates`、`local_edits.explicit_target` 共用；`regenerate_flow` 的日期判定同步补「明日/今日」。
+  - `agent` 新增 `_apply_explicit_scope(kind, gp, message)`：快路径与离线兜底都用用户原话覆盖生成范围；`plan_day/plan_meal` 取单日，`plan_week` 以该日为起点排满 7 天。
+  - Agent 输出 `date_label`，`blocks.meal_card_block` 按真实 `start_date` 生成标题（如「🗓️ 明天三餐 · 12-05」），不再写死「今日食谱」。
+  - 前端新增 `planDateLabel()` / `planTitleFor()`，`normalizeMealCard`、`normalizeCurrentPlan` 优先用 Agent 标题、缺省按 `start_date` 推导；单日卡片副标题显式展示方案日期。
+  - 叙事锚定：`_plan_brief` 首行输出「方案日期：YYYY-MM-DD（明天）」，`_NARRATE_SYSTEM` / `_REVIEW_SYSTEM` 要求正文日期必须与方案数据一致。
+- **验证**：新增 `test_plan_flow` 三条快路径用例（明天/明日/明天开始一周）与 `test_v21_target_resolver` 明日/次日用例；全量 138 条 Agent 单测全部通过；`npm run build` 通过。直接调用 `meal_card_block`，明日单日方案输出 `title=🗓️ 明天三餐 · 12-05`、`date_label=明天 · 12-05`，`_plan_brief` 首行为「方案日期：2026-12-05（明天）」。本地全栈经 `/api/agent/chat` 实测「帮我配明天的三餐」与「生成明日的一日三餐」：正文均为「明天（12月5日）…」，餐卡 `title=🗓️ 明天三餐 · 12-05`、`start_date/end_date/slot_date=2026-12-05`，正文无「今天」。

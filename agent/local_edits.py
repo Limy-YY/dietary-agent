@@ -1,5 +1,4 @@
 """Resolve real identities, never default to the first matching slot in a multi-plan/day context."""
-from datetime import date, timedelta
 import re
 import target_resolver as tr
 
@@ -75,9 +74,8 @@ def explicit_target(message, args):
     args['day_index'] = number(m.group(1)) if m else None
     m = re.search(r"\d{4}-\d{1,2}-\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日",message)
     args['slot_date'] = m.group(0) if m else None
-    if '后天' in message: args['slot_date'] = (date.today()+timedelta(days=2)).isoformat()
-    elif '明天' in message: args['slot_date'] = (date.today()+timedelta(days=1)).isoformat()
-    elif '今天' in message: args['slot_date'] = date.today().isoformat()
+    rel_date = tr.relative_date(message)
+    if rel_date: args['slot_date'] = rel_date
     # Month/day without year is not safe to infer across years; ask for exact date if needed.
     m = re.search(r"(早餐|早饭|早上|早晨|午餐|午饭|中午|午间|晚餐|晚饭|晚上|晚间)", message)
     if m:

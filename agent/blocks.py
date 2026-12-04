@@ -5,6 +5,8 @@
 字段对齐 frontend/docs/agent-output-contract.md，缺字段由前端 schema.js 兜底。
 """
 
+from datetime import date
+
 SOURCES = [
     {"title": "中国居民膳食指南（2022）", "publisher": "中国营养学会",
      "published_at": "2022-04-26", "url": "http://dg.cnsoc.org/"},
@@ -27,6 +29,50 @@ def _candidate_kcal(candidate: dict | None):
     if not candidate:
         return None
     return (candidate.get("macro_estimate") or {}).get("kcal")
+
+
+_WEEK_ZH = "一二三四五六日"
+
+
+def _rel_day(iso: str) -> str:
+    """ISO 日期 → 今天/明天/后天/昨天；超出范围返回空串。"""
+    try:
+        delta = (date.fromisoformat(iso) - date.today()).days
+    except (TypeError, ValueError):
+        return ""
+    return {0: "今天", 1: "明天", 2: "后天", -1: "昨天", -2: "前天"}.get(delta, "")
+
+
+def _weekday_zh(iso: str) -> str:
+    try:
+        return "周" + _WEEK_ZH[date.fromisoformat(iso).weekday()]
+    except (TypeError, ValueError):
+        return ""
+
+
+def _md(iso: str) -> str:
+    return iso[5:] if iso and len(iso) >= 10 else ""
+
+
+def _date_label(start: str, end: str) -> str:
+    """方案日期标签：单日「明天 · 12-05」，多日「明天 · 12-05 ~ 12-11」。"""
+    if not start:
+        return ""
+    head = _rel_day(start) or _weekday_zh(start)
+    tail = f"{_md(start)} ~ {_md(end)}" if end and end > start else _md(start)
+    return f"{head} · {tail}" if head else tail
+
+
+def _plan_title(scope: str, start: str) -> str:
+    """标题按方案真实 start_date 生成，禁止对任意单日方案写死「今日」（BUG-083）。"""
+    if scope in ("日", "餐"):
+        head = _rel_day(start) or _weekday_zh(start)
+        if not head:
+            return "🗓️ 一日三餐" if scope == "日" else "🍱 一餐搭配"
+        kind = "三餐" if scope == "日" else "一餐"
+        emoji = "🗓️" if scope == "日" else "🍱"
+        return f"{emoji} {head}{kind} · {_md(start)}"
+    return {"周": "📅 一周食谱", "多日": "🗓️ 多日方案", "自定义": "🗓️ 膳食方案"}.get(scope, "🗓️ 膳食方案")
 
 
 def _slot_view(slot: dict) -> dict:
@@ -99,7 +145,10 @@ def meal_card_block(plan: dict) -> dict:
     goal_part = f"目标：{goal}（{round(goal_kcal)} kcal）" if goal_kcal is not None else f"目标：{goal}"
     kcal_text = f"约 {day_kcal} kcal" if day_kcal is not None else "热量待估"
     subtitle = f"{goal_part} · 已安排餐次合计{kcal_text}"
-    title = {"周": "📅 一周食谱", "餐": "🍱 一餐搭配", "日": "🗓️ 今日食谱", "多日": "🗓️ 多日方案", "自定义": "🗓️ 膳食方案"}.get(scope, "🗓️ 膳食方案")
+    start_date = plan.get("start_date", "")
+    end_date = plan.get("end_date", "")
+    date_label = _date_label(start_date, end_date)
+    title = _plan_title(scope, start_date)
 
     return {
         "type": "meal_card",
@@ -108,8 +157,9 @@ def meal_card_block(plan: dict) -> dict:
         "display_index": plan.get("display_index"),
         "plan_type": plan.get("plan_type", "日"),
         "status": plan.get("status", "draft"),
-        "start_date": plan.get("start_date", ""),
-        "end_date": plan.get("end_date", ""),
+        "start_date": start_date,
+        "end_date": end_date,
+        "date_label": date_label,
         "goal_code": plan.get("goal_code", ""),
         "goal_energy_kcal": plan.get("goal_energy_kcal"),
         "macro_ratio": plan.get("macro_ratio") or {},

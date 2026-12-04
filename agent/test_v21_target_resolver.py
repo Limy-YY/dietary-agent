@@ -24,6 +24,10 @@ class ResolverTests(unittest.TestCase):
     def test_generation_scope(self):
         self.assertEqual(tr.generation_scope('安排11月20日至22日三餐',date(2026,11,19)),('2026-11-20','2026-11-22'))
         self.assertEqual(tr.generation_scope('安排11.20-11.22三餐',date(2026,11,19)),('2026-11-20','2026-11-22'))
+        # BUG-083：明日/次日的口径必须与明天一致，不能只认「明天」。
+        self.assertEqual(tr.generation_scope('安排明日的三餐',date(2026,11,19)),('2026-11-20','2026-11-20'))
+        self.assertEqual(tr.generation_scope('次日三餐',date(2026,11,19)),('2026-11-20','2026-11-20'))
+        self.assertEqual(tr.scope_dates('明日',self.plans[0]['slots'],date(2026,11,20)),['2026-11-21'])
 
 if __name__=='__main__':unittest.main()
 

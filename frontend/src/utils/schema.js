@@ -280,7 +280,7 @@ const MEAL_LABELS = { 早: '早餐', 午: '午餐', 晚: '晚餐' }
 const MEAL_TIMES = { 早: '07:30', 午: '12:00', 晚: '18:30' }
 const MEAL_COLORS = { 早: '#e8942c', 午: '#4a7c59', 晚: '#3b7fd4' }
 const PLAN_TYPES = { 餐: 'meal', 日: 'day', 多日: 'multi', 周: 'week', 自定义: 'custom' }
-const PLAN_TITLES = { 餐: '一餐搭配', 日: '今日三餐', 多日: '多日方案', 周: '一周食谱', 自定义: '自定义方案' }
+const PLAN_TITLES = { 餐: '一餐搭配', 日: '一日三餐', 多日: '多日方案', 周: '一周食谱', 自定义: '自定义方案' }
 export const STATUS_LABELS = { draft: '草稿', candidates: '待确认', fixed: '已生效', superseded: '已取代' }
 
 export const GOAL_LABELS = {
@@ -437,6 +437,39 @@ function dayLabelOf(iso) {
   return weekdayOf(iso)
 }
 
+/** ISO 日期相对今天的中文标签（今天/明天/后天/昨天/前天），超出范围返回空串。 */
+function relativeDay(iso) {
+  if (!iso) return ''
+  const d = new Date(`${iso}T00:00:00`)
+  if (Number.isNaN(d.getTime())) return ''
+  const t = new Date()
+  t.setHours(0, 0, 0, 0)
+  const diff = Math.round((d - t) / 86400000)
+  return { 0: '今天', 1: '明天', 2: '后天', '-1': '昨天', '-2': '前天' }[diff] || ''
+}
+
+/**
+ * 方案日期标签：单日「明天 · 12-05」，多日「明天 · 12-05 ~ 12-11」。
+ * 卡片/右侧面板共用，禁止再对任意单日方案写死「今日」（BUG-083）。
+ */
+export function planDateLabel(start, end) {
+  if (!start) return ''
+  const head = relativeDay(start) || weekdayOf(start)
+  const tail = end && end !== start ? `${mdOf(start)} ~ ${mdOf(end)}` : mdOf(start)
+  return head ? `${head} · ${tail}` : tail
+}
+
+/** 按真实起止日期生成方案标题；无日期时才回退静态类型名。 */
+export function planTitleFor(planType, start, end) {
+  if (start && (planType === '日' || planType === '餐')) {
+    const head = relativeDay(start) || weekdayOf(start)
+    const kind = planType === '日' ? '三餐' : '一餐'
+    const emoji = planType === '日' ? '🗓️' : '🍱'
+    return `${emoji} ${head}${kind} · ${mdOf(start)}`
+  }
+  return PLAN_TITLES[planType] || '膳食方案'
+}
+
 function groupDays(slots) {
   const map = new Map()
   slots.forEach((s) => {
@@ -459,6 +492,8 @@ function groupDays(slots) {
 export function normalizeMealCard(payload) {
   const p = payload || {}
   const planType = str(pick(p, 'plan_type'), '日')
+  const start = str(pick(p, 'start_date'), '')
+  const end = str(pick(p, 'end_date'), '')
   const slots = arr(p.slots).map(normalizeSlot)
   const days = groupDays(slots)
   return {
@@ -469,16 +504,15 @@ export function normalizeMealCard(payload) {
     plan_key: planTypeKey(planType),
     scope: planTypeKey(planType),
     scope_label: planTypeTitle(planType),
-    title: planTypeTitle(planType),
+    // 优先用 Agent 下发的真实日期标题；缺省时按 start/end 推导，绝不写死「今日」（BUG-083）。
+    title: str(pick(p, 'title'), '') || planTitleFor(planType, start, end),
+    date_label: str(pick(p, 'date_label'), '') || planDateLabel(start, end),
     status: str(pick(p, 'status'), 'draft'),
     status_label: STATUS_LABELS[str(pick(p, 'status'), 'draft')] || '草稿',
     is_executed: Boolean(pick(p, 'is_executed')),
-    start_date: str(pick(p, 'start_date'), ''),
-    end_date: str(pick(p, 'end_date'), ''),
-    range_text:
-      pick(p, 'start_date') && pick(p, 'end_date')
-        ? `${pick(p, 'start_date')} ~ ${pick(p, 'end_date')}`
-        : '',
+    start_date: start,
+    end_date: end,
+    range_text: start && end ? `${start} ~ ${end}` : '',
     goal_code: str(pick(p, 'goal_code'), ''),
     goal_energy_kcal: numOrNull(pick(p, 'goal_energy_kcal')),
     macro_ratio: p.macro_ratio || null,
@@ -514,6 +548,8 @@ export function normalizeCurrentPlan(payload) {
     return { type: 'current_plan', has_plan: false, plan: null }
   }
   const planType = str(pick(p, 'plan_type'), '日')
+  const start = str(pick(p, 'start_date'), '')
+  const end = str(pick(p, 'end_date'), '')
   const slots = arr(p.slots).map((s) => {
     // 真后端：槽位带 candidates → 走标准 normalizeSlot（含菜名/热量）
     if (arr(s.candidates).length) return normalizeSlot(s)
@@ -546,9 +582,9 @@ export function normalizeCurrentPlan(payload) {
       plan_id: str(pick(p, 'meal_plan_id'), ''),
       plan_type: planType,
       status: str(pick(p, 'status'), 'draft'),
-      title: planTypeTitle(planType),
-      range_text:
-        pick(p, 'start_date') && pick(p, 'end_date') ? `${pick(p, 'start_date')} ~ ${pick(p, 'end_date')}` : '',
+      title: planTitleFor(planType, start, end),
+      date_label: planDateLabel(start, end),
+      range_text: start && end ? `${start} ~ ${end}` : '',
       goal_energy_kcal: numOrNull(pick(p, 'goal_energy_kcal')),
       fixed_at: str(pick(p, 'fixed_at'), ''),
       days,

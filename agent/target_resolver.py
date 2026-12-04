@@ -10,6 +10,21 @@ PLAN_RE=re.compile(rf'第\s*({N})\s*(?:份|个|套)(?:方案)?|方案\s*(?:第\s
 DAY_RE=re.compile(rf'第\s*({N})\s*天')
 MEALS={'早餐':'早','早饭':'早','午餐':'午','午饭':'午','中餐':'午','晚餐':'晚','晚饭':'晚','早':'早','午':'午','晚':'晚'}
 
+# 统一相对日期词表：生成范围 / 目标定位 / 局部修改共用，新词只加这里（BUG-083）。
+# 顺序有意义：「大后天」必须先于「后天」匹配。
+REL_DAYS=[('大后天',3),('后天',2),('明日',1),('明天',1),('次日',1),('今日',0),('今天',0)]
+
+def relative_date(text,reference_date=None):
+    """取文本中最先出现的相对日期词；同一位置优先更长的词（大后天 > 后天）。"""
+    text=text or '';ref=reference_date or date.today()
+    best=None
+    for word,delta in REL_DAYS:
+        pos=text.find(word)
+        if pos>=0:
+            cand=(pos,-len(word),delta)
+            if best is None or cand<best:best=cand
+    return (ref+timedelta(days=best[2])).isoformat() if best else None
+
 class ResolveError(ValueError):
     def __init__(self,code,message):super().__init__(message);self.code=code
 
@@ -40,8 +55,8 @@ def scope_dates(text,slots,reference_date=None):
         i=number(nth.group(1))
         if not 1<=i<=len(days):return []
         return [days[i-1]]
-    for word,delta in [('后天',2),('明天',1),('今天',0)]:
-        if word in text:return [(ref+timedelta(days=delta)).isoformat()]
+    rel=relative_date(text,ref)
+    if rel:return [rel]
     ranged=re.search(r'(\d{1,2})月(\d{1,2})日?\s*(?:到|至|~|～|—|-)\s*(?:(\d{1,2})月)?(\d{1,2})日?',text)
     if not ranged:
         ranged=re.search(r'(\d{1,2})[./](\d{1,2})\s*(?:到|至|~|～|—|-)\s*(?:(\d{1,2})[./])?(\d{1,2})',text)
@@ -69,9 +84,8 @@ def scope_dates(text,slots,reference_date=None):
 def generation_scope(text,reference_date=None):
     """Parse an explicit new-plan range without needing an existing plan."""
     ref=reference_date or date.today();text=text or ''
-    for word,delta in [('后天',2),('明天',1),('今天',0)]:
-        if word in text:
-            d=ref+timedelta(days=delta);return d.isoformat(),d.isoformat()
+    rel=relative_date(text,ref)
+    if rel:return rel,rel
     full=[]
     for pattern in (r'(?<!\d)(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)',r'(?<!\d)(\d{4})年(\d{1,2})月(\d{1,2})日'):
         full.extend(_valid(*m.groups()) for m in re.finditer(pattern,text))

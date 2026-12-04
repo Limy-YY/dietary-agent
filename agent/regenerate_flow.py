@@ -120,7 +120,7 @@ def handle(bc,state,message):
         return None
     indices=plan_indices(msg)
     all_scope=bool(ALL.search(msg))
-    dated=bool(DAY_RE.search(msg) or re.search(r'\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[月./]\d{1,2}|今天|明天',msg))
+    dated=bool(DAY_RE.search(msg) or re.search(r'\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[月./]\d{1,2}|今天|今日|明天|明日|后天',msg))
     confirmed=bool(CONFIRM.fullmatch(msg))
     if old and CANCEL.fullmatch(msg):
         state.pop(KEY,None); return reply('已取消本次重排，没有修改方案。')

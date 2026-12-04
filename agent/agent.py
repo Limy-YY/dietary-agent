@@ -186,7 +186,8 @@ _NARRATE_SYSTEM = (
     "- 严禁在开头或正文中照抄「方案1（2026-xx-xx 至…共N餐）」这类内部定位编号行，开头直接用自然语言切入；\n"
     "- 结构化卡片已经由前端单独渲染，不要逐菜报流水账，也不要提能量偏差、覆盖率、营养缺口等质量指标；只讲用户需要知道或决定的事；\n"
     "- 如果是换候选、确认等小动作，用 1～2 句简洁确认即可；如果是刚生成配餐方案，用专业营养师口吻简短交付结果，不评价方案优劣、不逐条解释搭配依据，把口味/份量/换餐的选择交给用户；\n"
-    "- 所有数值只能引用「本轮结果」里给出的，不得自行计算或编造。"
+    "- 所有数值只能引用「本轮结果」里给出的，不得自行计算或编造。\n"
+    "- 正文中的日期/星期必须与「本轮结果」里的「方案日期」一致；用户话术里的日期与方案数据不符时，以方案数据为准并明确说明。"
     + _NARRATE_STYLE
 )
 
@@ -834,6 +835,13 @@ def _plan_brief(plan: dict, limit: int = 6) -> str:
     """从方案抽取供 LLM 包装正文用的关键信息（只读后端已给字段，不自行计算）。"""
     slots = list(_iter_slots(plan))
     lines = []
+    start = plan.get("start_date") or ""
+    end = plan.get("end_date") or ""
+    if start:
+        rel = _rel_cn(start)
+        span = start if not end or end == start else f"{start} ~ {end}"
+        # 显式给方案日期：正文必须与它一致，不能被用户话术里的相对日期带偏（BUG-083）。
+        lines.append(f"方案日期：{span}（{rel or '未标注'}）")
     for s in slots[:limit]:
         picked = s.get("selected_candidate") or ((s.get("candidates") or [None])[0])
         dishes = (picked or {}).get("dishes") or []
@@ -929,6 +937,31 @@ def _resolve_gen_params(kind: str, intent: dict) -> dict:
 
     # plan_day（默认）
     return {"start_date": today_iso, "end_date": today_iso, "meal_types": all_meals, "scope_label": "今天"}
+
+
+def _apply_explicit_scope(kind: str, gp: dict, message: str) -> dict:
+    """用用户原话里的显式日期覆盖默认范围（BUG-083）。
+
+    典型缺陷：正则快路径把「明天的三餐」判成 plan_day 后，_resolve_gen_params 仍按「今天」
+    生成，正文却顺着用户话术说「明天」。这里统一以原文解析出的日期为准：
+    plan_day / plan_meal 取单日；plan_week 以该日为起点排满 7 天，避免「明天开始一周」被截成单日。
+    """
+    explicit = tr.generation_scope(message)
+    if not explicit:
+        return gp
+    start, _end = explicit
+    end = (date.fromisoformat(start) + timedelta(days=6)).isoformat() if kind == "plan_week" else start
+    label = f"{start} ~ {end}" if start != end else start
+    return {**gp, "start_date": start, "end_date": end, "scope_label": label}
+
+
+def _rel_cn(iso: str) -> str:
+    """ISO 日期 → 今天/明天/后天/昨天（供叙事锚定，不用于展示标题）。"""
+    try:
+        delta = (date.fromisoformat(iso) - date.today()).days
+    except (TypeError, ValueError):
+        return ""
+    return {0: "今天", 1: "明天", 2: "后天", -1: "昨天", -2: "前天"}.get(delta, "")
 
 
 # ================================================================ ③ tool-calling 编排
@@ -1446,7 +1479,7 @@ def _fast_generate(user_id, profile, message, kind, intent, history, on_status, 
 
     仅当正则确定性命中 plan_day/week/meal 且已有档案时调用；软偏好用确定性 _extract_preferences 兜底。
     """
-    gp = _resolve_gen_params(kind, intent)
+    gp = _apply_explicit_scope(kind, _resolve_gen_params(kind, intent), message)
     pref = _extract_preferences(message)
     if on_status:
         on_status("正在生成配餐方案")
@@ -1480,6 +1513,7 @@ _REVIEW_SYSTEM = (
     _NARRATE_SYSTEM
     + "\n生成后先自检再回复：\n"
     "- 只能引用下方「方案数据」里的数值与提示，不得自行计算或编造；\n"
+    "- 正文中的日期/星期必须与「方案数据」里的「方案日期」一致；用户话术里的日期与方案数据不符时，以方案数据为准并明确说明；\n"
     "- 默认一句话交付结果，再问用户口味/份量/想调哪一餐；\n"
     "- 覆盖度提示、数据质量提示只用于你内部判断，不要出现在正文里："
     "不报百分比、不提「偏少 / 不足 / 有缺口」、不主动提补位建议；用户问起再回答；\n"
@@ -1716,9 +1750,11 @@ def _no_llm_fallback(user_id: str, profile: dict, message: str, state: dict) -> 
         kind = "plan_day"
     else:
         return {"text": "没有可用的语言模型，我暂时只能按「一餐/一天/一周」确定性排餐。", "blocks": []}
-    gp = _resolve_gen_params(kind, {"meal_type": next((l for l in ("早餐", "午餐", "晚餐") if l in m), "午餐")})
-    explicit=tr.generation_scope(m)
-    if explicit:gp['start_date'],gp['end_date']=explicit
+    gp = _apply_explicit_scope(
+        kind,
+        _resolve_gen_params(kind, {"meal_type": next((l for l in ("早餐", "午餐", "晚餐") if l in m), "午餐")}),
+        m,
+    )
     mentioned=[en for zh,en in _MT_ZH2EN.items() if zh in m]
     if '三餐' in m:mentioned=list(_ALL_MEALS)
     if mentioned:gp['meal_types']=list(dict.fromkeys(mentioned))
