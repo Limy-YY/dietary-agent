@@ -47,3 +47,5 @@ backend/tests/profile_engine_phases.py
 backend/tests/_demo_output.txt
 backend/tests/_diag*
 backend/tests/_nut_check*
+backend/tests/extreme_profile_selftest.py
+backend/tests/extreme_profile_selftest_output.txt
