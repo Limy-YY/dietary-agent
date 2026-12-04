@@ -218,6 +218,11 @@ def replace_dish(**payload):
     return _post("/api/meal-plan/dish/replace", payload)
 
 
+def preview_dish_replace(**payload):
+    """只读：返回同餐位可替换的前几个方向，不落库。"""
+    return _post("/api/meal-plan/dish/replace/options", payload)
+
+
 def fix_meal_plan(meal_plan_id: str, selections: dict = None, replace: bool = False) -> dict:
     """确认方案，落库持久化；replace=True 表示若与已有固定方案餐位重叠则取代旧方案。"""
     payload = {"meal_plan_id": meal_plan_id, "replace": replace}

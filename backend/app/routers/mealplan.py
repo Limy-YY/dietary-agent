@@ -459,7 +459,11 @@ from app.services.rule_engine.models import DishPortion, MacroRange
 from app.services.rule_engine.targets import compute_targets
 from app.services.rule_engine.candidates import build_candidates, diversify
 from app.services.rule_engine.pipeline import _split_dishes
-from app.services.rule_engine.local_edit import evaluate_portions, replace_dish_candidates
+from app.services.rule_engine.local_edit import (
+    evaluate_portions,
+    generation_dishes,
+    replace_dish_candidates_detailed,
+)
 from app.services.rule_engine.quality import repetition_cost
 from app.services.rule_engine.meal_templates import base_dish_id, non_staple_base_ids, profile, selection_key, staple_key
 
@@ -1117,7 +1121,8 @@ def regenerate_slot(req: SlotRegenerateRequest, user_id: str = CurrentUser, db: 
         old_portions = _row_portions(old,catalog)
         if not set(req.keep_dish_ids).issubset({p.dish_id for p in old_portions}):
             raise BizError(BizCode.PARAM_ERROR,'保留菜式不属于当前餐位')
-        staples,sides = _split_dishes(catalog)
+        # 旧菜解析用全量 catalog；新候选只看生成池，避免换出已下线/待复核菜。
+        staples,sides = _split_dishes(generation_dishes(catalog))
         excluded = frozenset({tuple(sorted(p.dish_id for p in old_portions))})
         kwargs = dict(max_candidates=200,soft_avoid=context.soft_avoid,required_ids=frozenset(req.keep_dish_ids),excluded_combinations=excluded)
         strict = build_candidates(target,staples,sides,targets,**kwargs)
@@ -1167,17 +1172,90 @@ def regenerate_slot(req: SlotRegenerateRequest, user_id: str = CurrentUser, db: 
         db.rollback(); raise BizError(BizCode.PLAN_GENERATION_FAILED,'餐位修改失败，原方案保留') from exc
 
 
+def _replace_failure_reason(diag: dict, query: str) -> str:
+    """把「候选池为空」拆成可解释的原因，避免上层把「没匹配到」说成「忌口/结构」。"""
+    if not (query or '').strip():
+        return 'no_feasible_dish'
+    if not diag.get('matched_dishes'):
+        if diag.get('meal_ineligible'):
+            return 'meal_type_infeasible'
+        return 'partial_match' if diag.get('partial_dishes') else 'no_matching_dish'
+    blob = ' '.join(str(x.get('reason') or '') for x in (diag.get('rejected') or []))
+    if any(k in blob for k in ('过敏', 'allergen', '排除')):
+        return 'allergen'
+    if 'condition:' in blob:
+        return 'condition_infeasible'
+    if any(k in blob for k in ('营养', '能量', 'kcal', 'macro')):
+        return 'nutrition_infeasible'
+    if any(k in blob for k in ('组合', '结构', 'template')):
+        return 'structure_infeasible'
+    if any(k in blob for k in ('油', '盐', 'oil', 'salt')):
+        return 'budget_infeasible'
+    if any(k in blob for k in ('缺失', '数据')):
+        return 'data_incomplete'
+    return 'no_feasible_dish'
+
+
+def _replacement_options(pool, old_ids: set[str], limit: int = 3) -> list[dict]:
+    """从已排序的候选池里取最多 limit 个不同替代菜，供 Agent 让用户选。"""
+    out: list[dict] = []
+    for c in pool:
+        name = next((p.facts.name for p in c.portions if p.dish_id not in old_ids), None)
+        if not name or any(o['name'] == name for o in out):
+            continue
+        out.append({'name': name, 'approximate': 'macro_range_relaxed' in c.reason_codes})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _replace_failure_message(reason: str, terms: list[str], partial: list[str],
+                            ineligible: list[str] | None = None) -> str:
+    term_text = '、'.join(terms)
+    if reason == 'no_matching_dish':
+        return f'菜库里没有同时含「{term_text}」的菜，原方案保留；可换个食材组合，或按其中一种食材再找'
+    if reason == 'meal_type_infeasible':
+        names = '、'.join(ineligible or [])
+        return f'「{names or term_text}」属于早餐/加餐食材，不适合换进午/晚正餐；可换一道正餐菜，或整餐重新生成'
+    if reason == 'partial_match':
+        tail = f'；相近的有：{"、".join(partial)}' if partial else ''
+        return f'没有同时含「{term_text}」的菜{tail}。原方案保留'
+    if reason == 'allergen':
+        return '含这些食材的候选与过敏/忌口冲突，已排除，原方案保留'
+    if reason == 'condition_infeasible':
+        return '含这些食材的候选与已确诊疾病的硬性忌口冲突，已排除，原方案保留'
+    if reason == 'nutrition_infeasible':
+        return '含这些食材的菜换进去后营养结构不满足，原方案保留；可整餐重新生成'
+    if reason == 'structure_infeasible':
+        return '含这些食材的菜与本餐推荐结构冲突，原方案保留；可整餐重新生成'
+    if reason == 'budget_infeasible':
+        return '含这些食材的菜会超过本餐油盐上限，原方案保留'
+    if reason == 'data_incomplete':
+        return '含这些食材的菜营养数据不完整，暂时无法安全替换，原方案保留'
+    return '没有符合安全约束及本餐推荐结构的替代菜，原方案保留；可尝试重生成本餐'
+
+
 @router.post('/dish/replace')
 def replace_dish(req: DishReplaceRequest, user_id: str = CurrentUser, db: Session = Depends(get_db)) -> ApiResponse[dict]:
     try:
         plan,slot,old = _lock_edit(db,user_id,req)
         context,targets,target,catalog = _edit_context(db,plan,slot,req.exclude_ingredients,req.soft_avoid)
         portions = _row_portions(old,catalog)
-        pool = replace_dish_candidates(portions,req.dish_id,catalog,target,targets,req.replacement_query,
-                                       req.replacement_dish_id,context.soft_avoid,_previous_candidates(plan,slot,catalog))
+        pool,diag = replace_dish_candidates_detailed(
+            portions, req.dish_id, catalog, target, targets, req.replacement_query,
+            req.replacement_dish_id, context.soft_avoid, _previous_candidates(plan,slot,catalog),
+            eligible_only=True,
+        )
         if not pool:
-            raise BizError(BizCode.PLAN_GENERATION_FAILED,
-                           '没有符合安全约束及本餐推荐结构的替代菜，原方案保留；可尝试重生成本餐')
+            reason = _replace_failure_reason(diag, req.replacement_query)
+            terms = diag.get('query_terms') or []
+            partial = (diag.get('partial_dishes') or [])[:3]
+            ineligible = (diag.get('meal_ineligible') or [])[:3]
+            raise BizError(
+                BizCode.PLAN_GENERATION_FAILED,
+                _replace_failure_message(reason, terms, partial, ineligible),
+                data={'reason': reason, 'terms': terms, 'partial': partial, 'ineligible': ineligible},
+            )
         best = pool[0]
         # 硬拦截：禁止单餐出现两种主食（哪怕用户明确点名替换）
         best_items = getattr(best, 'portions', None) or getattr(best, 'items', None) or getattr(best, 'dishes',
@@ -1194,7 +1272,24 @@ def replace_dish(req: DishReplaceRequest, user_id: str = CurrentUser, db: Sessio
         if staple_count > 1:
             raise BizError(BizCode.PLAN_GENERATION_FAILED, '本餐已有主食，单餐不能同时搭配两种主食，原方案保留')
         if 'macro_range_relaxed' in best.reason_codes and not req.allow_approximate:
-            raise BizError(BizCode.PLAN_GENERATION_FAILED,'仅换一道菜无法满足营养目标；可明确同意近似结果后再试，或选择重新生成本餐')
+            old_ids = {d.dish_id for d in old.dishes}
+            new_name = next((p.facts.name for p in best.portions if p.dish_id not in old_ids), None)
+            raise BizError(
+                BizCode.PLAN_GENERATION_FAILED,
+                '仅换一道菜无法满足营养目标；可明确同意近似结果后再试，或选择重新生成本餐',
+                data={
+                    'reason': 'approximate_required',
+                    'dish_name': new_name,
+                    'meal_plan_id': req.meal_plan_id,
+                    'meal_slot_id': req.meal_slot_id,
+                    'expected_candidate_id': req.expected_candidate_id,
+                    'dish_id': req.dish_id,
+                    'replacement_query': req.replacement_query,
+                    'exclude_ingredients': req.exclude_ingredients,
+                    'soft_avoid': req.soft_avoid,
+                    'options': _replacement_options(pool, old_ids),
+                },
+            )
         # Other active alternatives must also obey newly-added hard exclusions; otherwise reject
         # rather than leave unselectable alternatives or silently alter unrelated dishes.
         for row in slot.candidates:
@@ -1211,6 +1306,44 @@ def replace_dish(req: DishReplaceRequest, user_id: str = CurrentUser, db: Sessio
         db.rollback(); raise BizError(BizCode.PLAN_GENERATION_FAILED,str(exc)) from exc
     except Exception as exc:
         db.rollback(); raise BizError(BizCode.PLAN_GENERATION_FAILED,'单菜替换失败，原方案保留') from exc
+
+
+@router.post('/dish/replace/options')
+def replace_dish_options(req: DishReplaceRequest, user_id: str = CurrentUser,
+                         db: Session = Depends(get_db)) -> ApiResponse[dict]:
+    """只读预览：不落库，返回同类替代的前几个方向，供 Agent 让用户选择。"""
+    try:
+        plan, slot, old = _lock_edit(db, user_id, req)
+        context, targets, target, catalog = _edit_context(
+            db, plan, slot, req.exclude_ingredients, req.soft_avoid)
+        portions = _row_portions(old, catalog)
+        pool, diag = replace_dish_candidates_detailed(
+            portions, req.dish_id, catalog, target, targets, req.replacement_query,
+            req.replacement_dish_id, context.soft_avoid, _previous_candidates(plan, slot, catalog),
+            eligible_only=True,
+        )
+        if not pool:
+            reason = _replace_failure_reason(diag, req.replacement_query)
+            terms = diag.get('query_terms') or []
+            partial = (diag.get('partial_dishes') or [])[:3]
+            ineligible = (diag.get('meal_ineligible') or [])[:3]
+            raise BizError(
+                BizCode.PLAN_GENERATION_FAILED,
+                _replace_failure_message(reason, terms, partial, ineligible),
+                data={'reason': reason, 'terms': terms, 'partial': partial, 'ineligible': ineligible},
+            )
+        old_ids = {d.dish_id for d in old.dishes}
+        return api_success({'options': _replacement_options(pool, old_ids, 3)})
+    except BizError:
+        db.rollback(); raise
+    except RuleEngineError as exc:
+        db.rollback(); raise BizError(BizCode.PLAN_GENERATION_FAILED, str(exc)) from exc
+    except Exception as exc:
+        db.rollback(); raise BizError(BizCode.PLAN_GENERATION_FAILED, '替换选项读取失败，原方案保留') from exc
+    finally:
+        # 只读预览：释放 _lock_edit 可能持有的行锁。
+        try: db.rollback()
+        except Exception: pass
 
 
 # ---------------------------------------------------------------- API-22 生成

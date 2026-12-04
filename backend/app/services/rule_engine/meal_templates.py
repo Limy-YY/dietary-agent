@@ -406,6 +406,17 @@ def breakfast_dedupe_ok(dishes, profiles) -> bool:
             and breakfast_single_fruit(profiles))
 
 
+def savory_meal_dish(dish) -> bool:
+    """午/晚餐可用的「正餐菜」判定，与 iter_template_combos 的 savory 桶同口径。
+
+    正餐不靠水果/牛奶/坚果或早餐甜碗（B）凑结构；单菜替换也必须遵守同一口径，
+    否则「换一道菜 → 换成苹果/牛奶」会把加餐类食材塞进午/晚餐。
+    """
+    meta = profile(dish)
+    return (meta.breakfast not in ('B', 'M', 'F', 'G')
+            and not meta.roles & {'未知', '奶类', '水果', '坚果'})
+
+
 def template_for(combo, meal_type):
     """Describe a practical combination; roles inform ranking, not eligibility.
 
@@ -424,6 +435,9 @@ def template_for(combo, meal_type):
         if len(ps) > 4: return None
         return '简易营养早餐' if len(ps) <= 2 else '灵活早餐搭配'
     if meal_type not in ('午','晚') or len(ps) > 4: return None
+    # 正餐同餐汤羹 ≤ 1：两道汤（如 番茄鳕鱼汤 + 紫菜蛋花汤）会挤掉实菜与主食，
+    # 枚举与单菜替换共用此口径；早餐的汤羹一致性由 breakfast_shape 单独硬校验。
+    if sum('汤羹' in p.roles for p in ps) > 1: return None
     roles = set().union(*(p.roles for p in ps))
     if {'蛋白质菜','蔬菜'} <= roles: return '蛋白质蔬菜搭配'
     if '复合菜' in roles: return '家常复合搭配'
@@ -491,10 +505,7 @@ def iter_template_combos(dishes, meal_type):
         return
 
     # 午/晚餐按角色拆成 4 个互不重叠的桶
-    savory = [
-        d for d in available if m(d).breakfast not in ('B', 'M', 'F', 'G')
-        and not m(d).roles & {'未知', '奶类', '水果', '坚果'}
-    ]
+    savory = [d for d in available if savory_meal_dish(d)]
     pure_staples = [d for d in savory if '主食' in m(d).roles and len(m(d).roles - {'汤羹'}) == 1]
     staple_mains = [d for d in savory if '主食' in m(d).roles and len(m(d).roles - {'汤羹'}) > 1]
     proteins = [d for d in savory if '蛋白质菜' in m(d).roles and '主食' not in m(d).roles]

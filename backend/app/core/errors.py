@@ -24,8 +24,10 @@ class BizCode(IntEnum):
 class BizError(Exception):
     """业务异常：携带业务码与提示信息。"""
 
-    def __init__(self, code: BizCode, message: str, http_status: int = 400):
+    def __init__(self, code: BizCode, message: str, http_status: int = 400, data=None):
         self.code = code
         self.message = message
         self.http_status = http_status
+        #: 可选的机器可读诊断（如替换失败原因/候选），供 Agent 如实解释，不参与展示文案。
+        self.data = data
         super().__init__(message)

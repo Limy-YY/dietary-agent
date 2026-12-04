@@ -55,6 +55,12 @@ def scope_dates(text,slots,reference_date=None):
         i=number(nth.group(1))
         if not 1<=i<=len(days):return []
         return [days[i-1]]
+    # 「周五/星期五/礼拜五」：映射到方案内同星期的日期；没有则视为不在此方案。
+    wd=re.search(r'(?:周|星期|礼拜)([一二三四五六日天])',text)
+    if wd:
+        target={'一':0,'二':1,'三':2,'四':3,'五':4,'六':5,'日':6,'天':6}[wd.group(1)]
+        matched=[x for x in days if date.fromisoformat(x).weekday()==target]
+        return matched if matched else []
     rel=relative_date(text,ref)
     if rel:return [rel]
     ranged=re.search(r'(\d{1,2})月(\d{1,2})日?\s*(?:到|至|~|～|—|-)\s*(?:(\d{1,2})月)?(\d{1,2})日?',text)
@@ -105,9 +111,16 @@ def generation_scope(text,reference_date=None):
         n=number(count.group(1));return ref.isoformat(),(ref+timedelta(days=n-1)).isoformat()
     return None
 
-def resolve(plans,text,args=None,reference_date=None):
+def resolve(plans,text,args=None,reference_date=None,slot_filter=None):
     args=args or {};indices=plan_indices(text)
     if len(indices)>1:raise ResolveError('AMBIGUOUS_TARGET','请唯一指定一份方案')
+    # 多轮 pending 已按菜名反查出方案序号时，args.plan_index 就是唯一目标；
+    # 用户原话里没有「第几份方案」也要采信，否则同一天多版方案会误报歧义。
+    if not indices and args.get('plan_index') is not None:
+        idx=args.get('plan_index')
+        if type(idx) is not int or not 1<=idx<=len(plans):
+            raise ResolveError('PLAN_NOT_FOUND',f'当前对话只有{len(plans)}份方案，请选择已有方案')
+        indices=[idx]
     if indices and not 1<=indices[0]<=len(plans):
         raise ResolveError('PLAN_NOT_FOUND',f'当前对话只有{len(plans)}份方案，请选择已有方案')
     candidates=[(indices[0],plans[indices[0]-1])] if indices else list(enumerate(plans,1))
@@ -117,6 +130,9 @@ def resolve(plans,text,args=None,reference_date=None):
         dates=scope_dates(text,slots,reference_date);date_supplied|=dates is not None
         if dates==[]:continue
         for slot in slots:
+            # 用户点名了旧菜名时，先用它把餐位缩到真正含这道菜的那一餐，
+            # 避免「周五的香蕉」被当成周五三餐都命中。
+            if slot_filter and not slot_filter(slot):continue
             if mt and slot.get('meal_type')!=mt:continue
             if dates is not None and slot.get('slot_date') not in dates:continue
             matches.append(Target(i,plan,slot))

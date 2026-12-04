@@ -3,7 +3,7 @@ import sys, unittest
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from app.services.rule_engine.meal_templates import (CATALOG,profile,template_for,iter_template_combos,staple_key,selection_key,retain_pool,non_staple_base_ids,is_breakfast_drink,breakfast_dairy_unique,breakfast_single_fruit)
+from app.services.rule_engine.meal_templates import (CATALOG,profile,template_for,iter_template_combos,staple_key,selection_key,retain_pool,non_staple_base_ids,is_breakfast_drink,breakfast_dairy_unique,breakfast_single_fruit,savory_meal_dish)
 from app.services.rule_engine.models import DishFacts
 
 def mock(key):
@@ -94,6 +94,20 @@ class TemplateTests(unittest.TestCase):
         ids=[{d.dish_id for d in row} for row in iter_template_combos(dishes,'早')]
         self.assertFalse(any({'DISH-133','DISH-138'}<=x for x in ids))
         self.assertTrue(any({'DISH-117','DISH-133'}<=x for x in ids))
+
+    def test_lunch_dinner_single_soup(self):
+        # 米饭 + 菠菜鸡蛋汤 + 紫菜蛋花汤：两道汤拒绝；汤 + 蔬菜 + 米饭仍合法
+        self.assertIsNone(template_for(combo('121','013','045'),'午'))
+        self.assertIsNone(template_for(combo('121','013','045'),'晚'))
+        self.assertIsNone(template_for(combo('013','107'),'午'))
+        self.assertIsNotNone(template_for(combo('121','013','148'),'午'))
+
+    def test_savory_meal_dish(self):
+        # 午/晚正餐菜判定与生成枚举同口径：水果/奶类/坚果/早餐甜碗不算正餐菜
+        for key in ('131','133','138','129','130','030','059'):
+            with self.subTest(key=key): self.assertFalse(savory_meal_dish(mock(key)))
+        for key in ('121','013','045','127','148'):
+            with self.subTest(key=key): self.assertTrue(savory_meal_dish(mock(key)))
 
     def test_breakfast_enumeration_applies_rules(self):
         dishes=[mfact('059',[('酸奶',200),('燕麦片',50)]),mfact('129',[('牛奶',300)]),

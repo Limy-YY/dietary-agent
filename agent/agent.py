@@ -992,10 +992,16 @@ _TOOLS = [
         "type": "function",
         "function": {
             "name": "ask_clarification",
-            "description": "用户需求含糊、缺少必要信息（没说几天/哪几餐/有歧义）时追问用户澄清。",
+            "description": "用户需求含糊、缺少必要信息（没说几天/哪几餐/有歧义）时追问用户澄清。若追问的是局部修改（如「换哪一道菜」），必须同时传 pending_tool/pending_args，保留用户已说过的餐次、日期和替代目标，下一轮用户只回菜名时可直接执行。",
             "parameters": {
                 "type": "object",
-                "properties": {"question": {"type": "string", "description": "要问用户的问题"}},
+                "properties": {
+                    "question": {"type": "string", "description": "要问用户的问题"},
+                    "pending_tool": {"type": "string", "enum": ["replace_dish", "regenerate_slot"],
+                                     "description": "局部修改追问时填写待执行的工具名"},
+                    "pending_args": {"type": "object",
+                                     "description": "与追问相关的工具参数，如 plan_index/day_index/slot_date/meal_type/replacement_query/keep_dish_names"},
+                },
                 "required": ["question"],
             },
         },
@@ -1285,11 +1291,16 @@ def _agent_system(profile: dict) -> str:
         + f"今天是 {date.today().isoformat()}。\n"
         + "可用工具：generate_plan（生成配餐方案）、ask_clarification（需求含糊时追问）、"
           "swap_candidate（换一换 = 在生成时已产出的候选里换下一套，瞬时）、regenerate_slot（重生成单餐，可保留指定菜或落地排除/清淡等偏好）、"
-          "replace_dish（替换单菜）、get_shopping_list（查食材清单）、search_nutrition_knowledge（检索权威营养知识库与库内食材每 100g 成分）。\n"
-        + "局部修改必须使用对应工具，按用户明确指定的方案序号、日期和餐次定位，禁止擅自生成整份方案或确认；工具失败后停止，不得重试写操作或宣称成功。\n"
+          "replace_dish（替换单菜）、preview_replace_dish（只读预览可替换方向）、get_shopping_list（查食材清单）、search_nutrition_knowledge（检索权威营养知识库与库内食材每 100g 成分）。\n"
+        + "局部修改必须使用对应工具，按用户明确指定的方案序号、日期和餐次定位，禁止擅自生成整份方案或确认；工具失败后停止，不得重试写操作或宣称成功。"
+          "唯一例外：replace_dish 因「仅换一道菜无法满足营养目标」被拒时，先向用户说明并询问是否接受近似结果；"
+          "用户明确同意后，才可带 allow_approximate=true 重试一次，不得自动重试。\n"
         + "规则：① 用户一次说多件事（如「排三天午餐顺便列清单」「排三餐顺便查查痛风能不能吃菠菜」）就按顺序调用多个工具，最后统一回复；"
           "② 用户说「不想吃重复的」「换一换」等泛化请求且未指明具体餐次时，先对照已有方案找出跨餐重复菜，必须先调用 ask_clarification 追问用户想调整哪一餐（例如「午餐和晚餐都有「山药米饭」，你想换掉午餐的还是晚餐的？如果主食单换受限，也可以直接整餐重新生成」），禁止不问用户就擅自挑选餐次修改，也禁止诱导用户说「都换/一起换」（单轮仅支持修改一处）；"
           "③ 区分「局部替换」与「整餐重生成」：只有当用户明确指明要替换当前餐卡中【已有的某道具体菜】（如「把燕麦碗换成…」「不要西兰花蒸蛋」）时才调用 replace_dish；只要「换成/改成」前面是餐次名（如「早餐换成…」「晚餐改成…」），或用户表达「某餐我想吃 X」「X 加/和/配 Y」想指定整顿组合，或当前餐卡只有 1 道菜却想改成多道菜时，一律调用 regenerate_slot 整餐重生成，禁止调用 replace_dish；"
+          "若你调用 ask_clarification 追问「换哪一道」，必须同时传 pending_tool 和 pending_args，保留 meal_type/day_index/plan_index/replacement_query 等已说过的目标；下一轮用户只回菜名时直接执行，不要再次追问。"
+          "用户只说「换掉某道菜」、没说换成什么时，先调用 preview_replace_dish 获取 2~3 个可选方向，向用户列出并让其选择；不要直接调用 replace_dish 自动挑一个。用户选定后再用 replace_dish 带 replacement_query。"
+          "追问里提到的菜名必须使用餐卡中的完整菜名（如「少油番茄炒蛋」），不要把少油/少盐等修饰词去掉简写成「番茄炒蛋」。"
           "④ 需要行动先调用工具，别凭空捏造方案内容；⑤ 数值只引用工具返回，绝不自行计算；"
           "⑥ 若用户询问你的能力范围或能否检索营养资料，必须如实说明你具备个性化配餐、方案微调、权威营养知识库检索（《中国居民膳食指南》等）与库内食材每 100g 成分查询及膳食报告分析能力，严禁声称「没有文献/知识检索功能」；"
           "⑦ 最终回复面向用户、结论先行、简洁自然，不要出现「工具」「调用」等内部字眼；"
@@ -1567,23 +1578,298 @@ def _rich_generate(user_id, profile, message, kind, intent, history, on_status, 
             "suffix": _diet_tip_suffix(profile, plan)}
 
 
-def _tool_exec(name: str, args: dict, ctx: dict, on_status=None) -> dict:
+def _edit_failure_reply(data: dict | None) -> str | None:
+    """按后端返回的机器可读原因生成如实文案；未知原因返回 None 交给上层兜底。"""
+    data = data if isinstance(data, dict) else {}
+    reason = data.get('reason')
+    terms = '、'.join(str(t) for t in (data.get('terms') or []) if t)
+    partial = '、'.join(str(p) for p in (data.get('partial') or []) if p)
+    if reason == 'no_matching_dish':
+        return f'这次没找到同时含{terms}的菜，原方案保持不变。可以换个食材组合，或让我按其中一种食材再找。'
+    if reason == 'partial_match':
+        tail = f'相近的有：{partial}。' if partial else ''
+        return f'没有同时含{terms}的菜。{tail}想换成其中一道吗？'
+    if reason == 'meal_type_infeasible':
+        names = '、'.join(str(x) for x in (data.get('ineligible') or []) if x) or terms
+        return f'「{names}」属于早餐/加餐食材，不适合换进午/晚正餐。可以换一道正餐菜，或整餐重新生成。'
+    if reason == 'approximate_required':
+        name = data.get('dish_name') or '这道菜'
+        return f'找到「{name}」了，但换进去后这一餐的营养会偏离目标。如果你接受近似结果，我就按近似换入；不接受的话可以整餐重新生成。'
+    if reason == 'nutrition_infeasible':
+        return '找到含这些食材的菜了，但换进去后这一餐的营养结构会明显失衡，所以先没动。可以整餐重新生成，或放宽其中一项要求。'
+    if reason == 'structure_infeasible':
+        return '找到含这些食材的菜了，但它和这一餐的搭配结构冲突，所以先没换。可以整餐重新生成。'
+    if reason == 'allergen':
+        return '含这些食材的候选和你的过敏/忌口冲突，已经排除，原方案保持不变。'
+    if reason == 'condition_infeasible':
+        return '含这些食材的候选和你的已确诊疾病硬性忌口冲突，已经排除，原方案保持不变。'
+    if reason == 'budget_infeasible':
+        return '含这些食材的菜换进去会超过这一餐的油盐上限，所以先没换。'
+    if reason == 'data_incomplete':
+        return '含这些食材的候选营养数据不完整，暂时没法安全替换，原方案保持不变。'
+    if reason == 'no_feasible_dish':
+        return '找到符合食材的候选了，但受这一餐的约束限制换不进去，原方案保持不变。可以整餐重新生成。'
+    return None
+
+
+def _edit_failure_context(data: dict | None, fallback: str) -> str:
+    """叙事层失败上下文：只给真实原因，禁止把未匹配说成忌口/结构。"""
+    data = data if isinstance(data, dict) else {}
+    reason = data.get('reason')
+    terms = '、'.join(str(t) for t in (data.get('terms') or []) if t)
+    partial = '、'.join(str(p) for p in (data.get('partial') or []) if p)
+    if reason == 'no_matching_dish':
+        rule = (f'真实原因是菜库里没有同时含「{terms}」的菜。必须如实说明没找到，'
+                '可以建议用户换食材组合或按其中一种食材再找；严禁编造忌口、疾病、主食冲突或营养结构原因。')
+    elif reason == 'partial_match':
+        rule = (f'真实原因是没有同时含「{terms}」的菜，只有部分匹配：{partial}。'
+                '可如实告知并让用户选其中一道；严禁编造忌口/结构原因。')
+    elif reason == 'meal_type_infeasible':
+        names = '、'.join(str(x) for x in (data.get('ineligible') or []) if x) or terms
+        rule = (f'真实原因是「{names}」属于早餐/加餐食材，不能换进午/晚餐。'
+                '必须如实说明餐次不适配；不得说成菜库里没有或忌口冲突，可建议换正餐菜或整餐重新生成。')
+    elif reason == 'allergen':
+        rule = '真实原因是候选与用户过敏/忌口冲突。如实说明已排除，不得含糊成「营养结构」。'
+    elif reason == 'condition_infeasible':
+        rule = '真实原因是候选与用户已确诊疾病的硬性忌口冲突。如实说明已排除，不得编造其他原因。'
+    elif reason == 'approximate_required':
+        name = data.get('dish_name') or '这道菜'
+        rule = (f'真实原因是「{name}」换进去会触发营养近似。新菜名是「{name}」；'
+                '用户本轮回答的菜名是准备换掉的旧菜，不要把两者说反。先询问用户是否接受近似结果；'
+                '只有用户明确同意后，才可带 allow_approximate=true 重试一次，严禁自动重试或谎称已换入。')
+    elif reason in ('nutrition_infeasible', 'budget_infeasible', 'data_incomplete'):
+        rule = '真实原因是营养/油盐/数据约束不满足。按拦截原因具体说明，不得改成忌口或主食冲突。'
+    elif reason == 'structure_infeasible':
+        rule = '真实原因是本餐推荐结构不匹配。如实说明结构冲突，不得编造忌口。'
+    elif reason == 'no_feasible_dish':
+        rule = '真实原因是候选受本餐约束限制。如实说明换不进去，不要编造具体规则原因。'
+    else:
+        rule = '无法判断具体原因时，如实说这次没换成、原方案保留，严禁编造具体规则原因。'
+    return f'拦截原因：{fallback}\n{rule}'
+
+
+_APPROXIMATE_CONSENT = re.compile(r'同意|接受|可以|行|好|没问题|按近似|近似|就这样|试试|换吧|来吧')
+_APPROXIMATE_DECLINE = re.compile(
+    r'不接受|不同意|不用近似|不要近似|算了|拒绝|不可以|还是重新|重新生成|整餐'
+    r'|^不用了?[。！!]?$|^不要了?[。！!]?$'
+)
+
+
+def _approximate_consent(message: str) -> bool:
+    """判断用户是否明确同意营养近似；短确认或明确提「近似」才算。"""
+    m = (message or '').strip()
+    if not m or _APPROXIMATE_DECLINE.search(m):
+        return False
+    if '近似' in m:
+        return True
+    return len(m) <= 8 and bool(_APPROXIMATE_CONSENT.search(m))
+
+
+def _approximate_decline(message: str) -> bool:
+    return bool(_APPROXIMATE_DECLINE.search(message or ''))
+
+
+def _infer_pending_tool(message: str) -> str | None:
+    """LLM 没传 pending_tool 时，从用户原话兜底推断追问属于哪种局部修改。"""
+    m = message or ''
+    # 问建议/怎么换不是「已决定要换」，不要落 pending。
+    if re.search(r'什么|建议|推荐|怎么|如何|吗|？|\?', m):
+        return None
+    if re.search(r'(?:早餐|午餐|晚餐|早饭|午饭|晚饭|这一餐|整餐)\s*(?:换成|改成)', m):
+        return 'regenerate_slot'
+    if re.search(r'换一道|换菜|换个菜|换个口味|换一下菜|把这道菜换|换掉这道|替换这道', m):
+        return 'replace_dish'
+    return None
+
+
+def _is_generic_dish_swap(message: str, state: dict) -> bool:
+    """「换一道菜」这类没点名具体菜的泛化请求：先记为 pending，下一轮回菜名可直接执行。"""
+    m = (message or '').strip()
+    if re.search(r'什么|建议|推荐|怎么|如何|吗|？|\?', m):
+        return False
+    if not re.search(r'换一道|换菜|换个菜|换个口味|换一下菜', m):
+        return False
+    for plan in le.registry(state):
+        for slot in plan.get('slots') or []:
+            for d in ((slot.get('selected_candidate') or {}).get('dishes') or []):
+                if le.dish_name_matches(m, d.get('name')):
+                    return False
+    return True
+
+
+def _pending_target_from_dish(state: dict, dish_name: str) -> list[dict]:
+    """按菜名反查所在餐位，供「只回菜名」的 pending 修改免歧义定位。"""
+    hits = []
+    for pi, plan in enumerate(le.registry(state), 1):
+        slots = plan.get('slots') or []
+        dates = sorted({s.get('slot_date') for s in slots if s.get('slot_date')})
+        for slot in slots:
+            for d in ((slot.get('selected_candidate') or {}).get('dishes') or []):
+                if le.dish_name_matches(dish_name, d.get('name')):
+                    hit = {'plan_index': pi, 'meal_type': slot.get('meal_type'),
+                           'slot_date': slot.get('slot_date')}
+                    if slot.get('slot_date') in dates:
+                        hit['day_index'] = dates.index(slot['slot_date']) + 1
+                    hits.append(hit)
+                    break
+    return hits
+
+
+_PLAN_LIST_QUESTION = re.compile(r'哪几版|几版|哪几份|几份方案|几个方案|哪些方案|几版安排')
+
+
+def _plan_list_text(state: dict) -> str:
+    plans = le.registry(state)
+    if not plans:
+        return "目前我这边没有已生成的方案。"
+    status_map = {'candidates': '待确认', 'fixed': '已固定', 'draft': '生成中', 'superseded': '已被取代'}
+    lines = [f"目前我这边有 {len(plans)} 版安排："]
+    for i, p in enumerate(plans, 1):
+        idx = p.get('display_index') or i
+        start, end = p.get('start_date') or '', p.get('end_date') or ''
+        date_text = start if start == end or not end else f"{start} ~ {end}"
+        status = status_map.get(p.get('status'), p.get('status') or '未知')
+        lines.append(f"{i}. 第{idx}版 · {date_text} · {status}")
+    return "\n".join(lines)
+
+
+def _matched_dish_name(state: dict, text: str) -> str | None:
+    """从当前方案里找出用户这句话点到的菜名。"""
+    for plan in le.registry(state):
+        for slot in plan.get('slots') or []:
+            for d in ((slot.get('selected_candidate') or {}).get('dishes') or []):
+                name = d.get('name')
+                if name and le.dish_name_matches(text, name):
+                    return name
+    return None
+
+
+def _current_dish_names(state: dict, limit: int = 8) -> list[str]:
+    """当前方案餐卡里的菜名，用于 pending 回答没匹配上时给用户对齐。"""
+    names: list[str] = []
+    for plan in le.registry(state):
+        for slot in plan.get('slots') or []:
+            for d in ((slot.get('selected_candidate') or {}).get('dishes') or []):
+                name = d.get('name')
+                if name and name not in names:
+                    names.append(name)
+    return names[:limit]
+
+
+def _looks_like_dish_answer(message: str) -> bool:
+    """上一轮追问「换哪一道」后，判断这一轮是否只是回了一个菜名。"""
+    m = (message or '').strip()
+    if not m or len(m) > 24:
+        return False
+    if re.search(r'换成|改成|替换|重新|重排|整餐|取消|算了|不用|不要|换一换|确认|固定|方案', m):
+        return False
+    # 知识/方案类问题不是菜名回答；否则「查营养素推荐量」「有哪几版方案」会被 pending 劫持。
+    if re.search(r'查|推荐量|推荐摄入|营养素|维生素|矿物质|补钙|缺钙|补铁|缺铁|补锌|蛋白质|热量|卡路里|多少|怎么|如何|为什么|什么|哪几|几版|几份|吗|？|\?', m):
+        return False
+    # 序号回答（第二道/第2道）交回 LLM，避免确定性路径误判。
+    if re.search(r'第\s*[一二三四五六七八九十0-9]|[0-9]', m):
+        return False
+    return bool(re.search(r'[一-龥]', m))
+
+
+def _retry_approximate_edit(ctx: dict, pending: dict) -> dict:
+    """用户同意后，用失败时后端下发的精确 payload 重试一次。"""
+    st = ctx["state"]
+    payload = dict((pending or {}).get('payload') or {})
+    try:
+        updated, reply = le.retry_replace(bc, st, payload)
+    except bc.BackendError as exc:
+        data = exc.data if isinstance(exc.data, dict) else {}
+        raw_reply = str(exc)
+        reply = _edit_failure_reply(data) or raw_reply
+        fail_ctx = _edit_failure_context(data, raw_reply)
+        return {
+            "terminal": True, "reply": reply,
+            "narration": _narrate(ctx.get("message", ""), fail_ctx, reply, ctx.get("history")),
+            "blocks": [],
+        }
+    except Exception as exc:
+        raw_reply = f"按近似结果替换未成功：{exc}。原方案保留。"
+        return {
+            "terminal": True, "reply": raw_reply,
+            "narration": _narrate(ctx.get("message", ""), raw_reply, raw_reply, ctx.get("history")),
+            "blocks": [],
+        }
+    narrate_ctx = (
+        f"{reply}\n"
+        "提示：用户已明确同意营养近似结果，本轮已按近似换入。最终菜名必须以 reply 中的餐次菜名为准；"
+        "不要把用户之前提到/被替换的旧菜名说成新换入的菜。请简洁确认，并说明这是近似结果；"
+        "不要编造其他原因，也不要再问一次是否同意。"
+    )
+    return {
+        "terminal": True, "reply": reply,
+        "narration": _narrate(ctx.get("message", ""), narrate_ctx, reply, ctx.get("history")),
+        "blocks": [blocks.meal_card_block(updated)],
+    }
+
+
+def _tool_exec(name: str, args: dict, ctx: dict, on_status=None, *, preserve_target=False) -> dict:
     """执行一个工具，返回 {summary, blocks, terminal, reply}。"""
     user_id = ctx["user_id"]
     st = ctx["state"]
+
+    if name == "preview_replace_dish":
+        def _preview_reply(text, context=None):
+            # 直接从 _run 调用时也要有 narration/text，否则流式层拿不到正文。
+            return {"terminal": True, "reply": text,
+                    "narration": _narrate(ctx.get("message", ""), context or text, text,
+                                           ctx.get("history")),
+                    "blocks": []}
+        if ctx.get("local_edit_attempted"):
+            return _preview_reply("本轮已尝试局部修改，请检查结果后再提出下一项修改。")
+        ctx["local_edit_attempted"] = True
+        try:
+            options = le.preview_replace(bc, st, args, ctx.get("message", ""))
+        except ValueError as exc:
+            return _preview_reply(str(exc))
+        except bc.BackendError as exc:
+            data = exc.data if isinstance(exc.data, dict) else {}
+            raw = str(exc)
+            reply = _edit_failure_reply(data) or raw
+            return _preview_reply(reply, _edit_failure_context(data, raw))
+        if not options:
+            return _preview_reply("这道菜暂时没有可替换的同类菜，原方案保持不变。")
+        st['_pending_replace_options'] = {
+            'args': dict(args),
+            'options': [o.get('name') for o in options if o.get('name')],
+        }
+        names = '、'.join(
+            f"「{o.get('name')}」" + ("（近似）" if o.get('approximate') else "")
+            for o in options if o.get('name')
+        )
+        return _preview_reply(f"可以先从这几个方向里选：{names}。你想换哪一个？")
 
     if name in ("regenerate_slot", "replace_dish"):
         if ctx.get("local_edit_attempted"):
             return {"terminal": True, "reply": "本轮已尝试局部修改，请检查结果后再提出下一项修改。"}
         ctx["local_edit_attempted"] = True
+        st.pop('_pending_approximate_edit', None)
+        st.pop('_pending_replace_options', None)
+        pending = st.pop('_pending_edit', None)
+        if pending and pending.get('tool') == name:
+            merged = dict(pending.get('args') or {})
+            merged.update({k: v for k, v in args.items() if v is not None})
+            args = merged
+        if name == 'replace_dish' and args.get('allow_approximate'):
+            # 双保险：模型即使传了 true，也只有用户本轮明确同意近似时才生效。
+            if not _approximate_consent(ctx.get("message", "")):
+                args = dict(args)
+                args['allow_approximate'] = False
         try:
-            updated, reply = le.execute(bc, st, name, args, ctx.get("message", ""))
+            updated, reply = le.execute(bc, st, name, args, ctx.get("message", ""),
+                                        preserve_target=preserve_target)
             narrate_ctx = (
                 f"{reply}\n"
                 "提示：请对照用户原话检查最终菜品。若用户点名的某道菜未出现在最终结果中，严禁含糊地说「没能排进」，"
-                "必须用一句话向用户明确说明具体的饮食规则原因（按实际情况判断：1. 同属主食，单餐不能双碳水叠加；"
-                "2. 餐次适配限制，如正餐肉菜/炒菜仅限午晚餐、不在早餐菜谱库中；3. 档案过敏忌口或单餐营养结构限制），"
-                "再说明已替换为当前餐次更均衡的同类营养菜品；若完全符合则简洁确认即可。"
+                "必须按工具返回的真实原因如实说明：若结果带「部分匹配」，要明确说「没有同时含 X、Y 的菜，这次换成了含 X 的 Z」；"
+                "若因主食冲突/餐次适配/档案忌口/营养结构被排除，只说工具给出的那一条原因。"
+                "最终菜名必须以工具结果中的餐次菜名为准；不要把用户提到的旧菜名说成新换入的菜。"
+                "严禁编造忌口、疾病、主食冲突或营养结构原因；若完全符合则简洁确认即可。"
                 "结尾只能引导当前餐次的后续操作，严禁编造「把菜挪到其他餐次」等不存在的功能。"
             )
             return {
@@ -1605,6 +1891,28 @@ def _tool_exec(name: str, args: dict, ctx: dict, on_status=None) -> dict:
                 "narration": _narrate(ctx.get("message", ""), fail_ctx, raw_reply, ctx.get("history")),
                 "blocks": [],
             }
+        except bc.BackendError as exc:
+            data = exc.data if isinstance(exc.data, dict) else {}
+            raw_reply = str(exc)
+            if data.get('reason') == 'approximate_required':
+                payload = {
+                    k: data.get(k) for k in (
+                        'meal_plan_id', 'meal_slot_id', 'expected_candidate_id', 'dish_id',
+                        'replacement_query', 'exclude_ingredients', 'soft_avoid',
+                    ) if data.get(k) is not None
+                }
+                st['_pending_approximate_edit'] = {
+                    'payload': payload,
+                    'dish_name': data.get('dish_name'),
+                }
+            reply = _edit_failure_reply(data) or raw_reply
+            fail_ctx = _edit_failure_context(data, raw_reply)
+            return {
+                "terminal": True,
+                "reply": reply,
+                "narration": _narrate(ctx.get("message", ""), fail_ctx, reply, ctx.get("history")),
+                "blocks": [],
+            }
         except Exception as exc:
             raw_reply = f"局部修改未获成功确认：{exc}。请刷新方案核对状态。"
             fail_ctx = (
@@ -1612,7 +1920,7 @@ def _tool_exec(name: str, args: dict, ctx: dict, on_status=None) -> dict:
                 "提示：本次局部修改未执行、原方案保留。请先核对当前餐卡的已有菜品：\n"
                 "1. 若用户想换入的新菜【已经存在于当前餐卡中】（如本餐已有二米饭却还要把别的菜换成二米饭），直接自然告知「本餐已经包含「XX」了，同一顿不会重复排两份相同的菜」，严禁扯双碳水或建议用它替换自己；\n"
                 "2. 若是两道不同的主食冲突，再说明「单餐不能同时搭配两种主食」；\n"
-                "3. 若因替换后缺少蛋白/蔬菜导致结构失衡，再提示选择同类菜品。严禁输出「局部修改未成功确认」「请刷新方案核对状态」等系统报错腔。"
+                "3. 若确实无法判断原因，如实说这次没换成、原方案保留，严禁编造忌口/疾病/结构原因。严禁输出「局部修改未成功确认」「请刷新方案核对状态」等系统报错腔。"
             )
             return {
                 "terminal": True,
@@ -1652,6 +1960,13 @@ def _tool_exec(name: str, args: dict, ctx: dict, on_status=None) -> dict:
 
     if name == "ask_clarification":
         q = (args.get("question") or "").strip() or "能再具体一点吗？"
+        tool = str(args.get("pending_tool") or "").strip()
+        pending_args = args.get("pending_args") if isinstance(args.get("pending_args"), dict) else {}
+        if tool not in ("replace_dish", "regenerate_slot"):
+            tool = _infer_pending_tool(ctx.get("message", "")) or ""
+        st.pop('_pending_edit', None)
+        if tool in ("replace_dish", "regenerate_slot"):
+            st['_pending_edit'] = {'tool': tool, 'args': dict(pending_args), 'question': q}
         return {"terminal": True, "reply": q, "blocks": []}
 
     if name == "swap_candidate":
@@ -1902,6 +2217,78 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
     # Explicit card actions are independent of pending natural-language edits.
     card_action = context.get("action")
     structured = card_action in ("swap_candidate", "choose_candidate", "confirm")
+    # 营养近似待确认：用户明确同意后，用失败时后端下发的精确 payload 重试一次。
+    pending_approximate = st.get('_pending_approximate_edit')
+    if pending_approximate and not structured:
+        if _approximate_consent(message):
+            st.pop('_pending_approximate_edit', None)
+            _st("正在按近似结果替换")
+            ctx = {"user_id": user_id, "profile": None, "state": st, "message": message,
+                   "history": history, "context": context or {}}
+            return _retry_approximate_edit(ctx, pending_approximate)
+        if _approximate_decline(message):
+            st.pop('_pending_approximate_edit', None)
+            if not re.search(r'重新|重排|整餐|换一', message):
+                return {"text": "好的，这次不按近似结果换了，原方案保持不变。需要的话可以重新生成这一餐。", "blocks": []}
+    # 多轮局部修改追问：上一轮已记录 pending_tool/pending_args，这一轮只回菜名时直接执行，
+    # 不再让 explicit_target 把 plan/day 清空。
+    pending_edit = st.get('_pending_edit')
+    if pending_edit and not structured:
+        if re.fullmatch(r'(?:取消|算了|不用了?|不要了?|先不用|放弃)[。！!]?', (message or '').strip()):
+            st.pop('_pending_edit', None)
+            return {"text": "好的，这次不改了，原方案保持不变。", "blocks": []}
+        if _looks_like_dish_answer(message):
+            dish_text = (message or '').strip()
+            hits = _pending_target_from_dish(st, dish_text)
+            # 只回当前方案里真实存在的菜名才走确定性执行；否则交回 LLM，避免把「好的」
+            # 这类短回答误当成菜名去改餐。
+            if hits:
+                st.pop('_pending_edit', None)
+                tool = pending_edit.get('tool') or 'replace_dish'
+                merged = dict(pending_edit.get('args') or {})
+                if not any(k in merged for k in ('plan_index', 'day_index', 'slot_date', 'meal_type')):
+                    if len(hits) == 1:
+                        merged.update(hits[0])
+                if tool == 'regenerate_slot':
+                    merged['keep_dish_names'] = [dish_text]
+                else:
+                    merged['old_dish_name'] = dish_text
+                ctx = {"user_id": user_id, "profile": None, "state": st, "message": message,
+                       "history": history, "context": context or {}}
+                # 用户只点名了要换掉的旧菜、没说换成什么：先给可选方向，不要自动挑一个。
+                target_specified = bool(merged.get('replacement_query')) or bool(
+                    re.search(r'换成|改成|替换成|换为', message or ''))
+                if tool == 'replace_dish' and not target_specified:
+                    _st("正在查找可替换的方向")
+                    return _tool_exec('preview_replace_dish', merged, ctx, on_status,
+                                      preserve_target=True)
+                _st("正在按你的选择调整")
+                return _tool_exec(tool, merged, ctx, on_status, preserve_target=True)
+            else:
+                # 像回菜名但餐卡里匹配不到：留在 pending 里让用户对齐，
+                # 不要掉进通用营养问答（否则会带出「知识库暂未收录」后缀）。
+                names = _current_dish_names(st)
+                hint = f" 餐卡里目前是：{'、'.join(names)}。" if names else ""
+                return {"text": f"我这边没在餐卡里定位到「{dish_text}」。{hint}你想换哪一道？", "blocks": []}
+    # 预览给出的替换方向：用户选中后直接用该方向重试，不再让 LLM 猜。
+    pending_options = st.get('_pending_replace_options')
+    if pending_options and not structured:
+        text = (message or '').strip()
+        if re.fullmatch(r'(?:取消|算了|不用了?|不要了?|先不用|放弃)[。！!]?', text):
+            st.pop('_pending_replace_options', None)
+            return {"text": "好的，这次不换了，原方案保持不变。", "blocks": []}
+        choices = pending_options.get('options') or []
+        selected = next((name for name in choices if le.dish_name_matches(text, name)), None)
+        if not selected and re.search(r'都行|你定|随便|第一个|同意|可以|行吧', text):
+            selected = choices[0] if choices else None
+        if selected:
+            st.pop('_pending_replace_options', None)
+            args = dict(pending_options.get('args') or {})
+            args['replacement_query'] = selected
+            ctx = {"user_id": user_id, "profile": None, "state": st, "message": message,
+                   "history": history, "context": context or {}}
+            _st("正在按你选的方向调整")
+            return _tool_exec('replace_dish', args, ctx, on_status, preserve_target=True)
     # 结构化卡片动作（换一换/选用/确认）直接用上下文里的 id 调后端，无需先拉全量方案
     # （省一次 get_meal_plan 往返）；后端会兜底校验归属/状态/槽位/候选。
     # 只有非结构化请求（如自然语言后续 + 随身带 meal_plan_id）才预取目标方案。
@@ -1910,16 +2297,40 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
             _context_plan(st, context)
     except Exception as exc:
         return {"text": f"无法读取所选餐卡：{exc}", "blocks": []}
+    # 「换一道菜」这类没点名具体菜的泛化请求：先落 pending，下一轮回菜名时直接执行，
+    # 不依赖 LLM 是否调用 ask_clarification。
+    if not structured and _is_generic_dish_swap(message, st):
+        st['_pending_edit'] = {'tool': 'replace_dish', 'args': {}, 'question': ''}
     if structured:
         if not context.get("meal_plan_id") or (card_action != "confirm" and not context.get("meal_slot_id")) or (card_action == "choose_candidate" and not context.get("candidate_id")):
             return {"text": "餐卡操作缺少必要标识，请刷新方案后重试。", "blocks": []}
         # Changing a card can invalidate a frozen pending edit preview.
         st.pop(rf.KEY, None)
+    # 「现在是有哪几版安排」这类问题：直接列状态，别落进「搭配依据」。
+    if not structured and _PLAN_LIST_QUESTION.search(message or ''):
+        return {"text": _plan_list_text(st), "blocks": []}
+    # 用户直接说「换掉X」但没说换成什么：先给 2~3 个可选方向，不要自动挑一个。
+    if (not structured and re.search(r'换掉|换一道|换菜|换个菜', message or '')
+            and not re.search(r'换成|改成|替换成|换为', message or '')):
+        dish_name = _matched_dish_name(st, message)
+        if dish_name:
+            ctx = {"user_id": user_id, "profile": None, "state": st, "message": message,
+                   "history": history, "context": context or {}}
+            _st("正在查找可替换的方向")
+            return _tool_exec('preview_replace_dish', {'old_dish_name': dish_name}, ctx,
+                              on_status, preserve_target=True)
     # A clear new-plan request owns the turn and cancels only unfinished task state.
     fresh=not structured and rf.is_new_plan_request(message)
-    if fresh:st.pop(rf.KEY,None)
+    if fresh:
+        st.pop(rf.KEY,None)
+        st.pop('_pending_approximate_edit', None)
+        st.pop('_pending_edit', None)
+        st.pop('_pending_replace_options', None)
     flow = None if fresh or structured else rf.handle(bc, st, message)
     if flow is not None:
+        st.pop('_pending_approximate_edit', None)
+        st.pop('_pending_edit', None)
+        st.pop('_pending_replace_options', None)
         return {"text": flow["text"], "blocks": [blocks.meal_card_block(p) for p in flow["updated_plans"]]}
     if not structured and re.search(r"重新(?:安排|生成|排)|重排|换成|替换.*(?:菜|肉|鱼|餐)|其他(?:不变|保留)|只换",
                                     message) and re.search(r"方案|第.*天|早餐|午餐|晚餐|早上|中午|晚上|换成|只换|其他",

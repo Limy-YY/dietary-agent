@@ -61,7 +61,7 @@ app.include_router(shopping.router, prefix="/api")
 
 @app.exception_handler(BizError)
 async def biz_error_handler(_: Request, exc: BizError) -> JSONResponse:
-    body = ApiResponse(code=int(exc.code), message=exc.message, data=None).model_dump()
+    body = ApiResponse(code=int(exc.code), message=exc.message, data=exc.data).model_dump()
     return JSONResponse(status_code=exc.http_status, content=body)
 
 
