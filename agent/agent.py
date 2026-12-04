@@ -1589,9 +1589,6 @@ def _edit_failure_reply(data: dict | None) -> str | None:
     if reason == 'partial_match':
         tail = f'相近的有：{partial}。' if partial else ''
         return f'没有同时含{terms}的菜。{tail}想换成其中一道吗？'
-    if reason == 'meal_type_infeasible':
-        names = '、'.join(str(x) for x in (data.get('ineligible') or []) if x) or terms
-        return f'「{names}」属于早餐/加餐食材，不适合换进午/晚正餐。可以换一道正餐菜，或整餐重新生成。'
     if reason == 'approximate_required':
         name = data.get('dish_name') or '这道菜'
         return f'找到「{name}」了，但换进去后这一餐的营养会偏离目标。如果你接受近似结果，我就按近似换入；不接受的话可以整餐重新生成。'
@@ -1624,10 +1621,6 @@ def _edit_failure_context(data: dict | None, fallback: str) -> str:
     elif reason == 'partial_match':
         rule = (f'真实原因是没有同时含「{terms}」的菜，只有部分匹配：{partial}。'
                 '可如实告知并让用户选其中一道；严禁编造忌口/结构原因。')
-    elif reason == 'meal_type_infeasible':
-        names = '、'.join(str(x) for x in (data.get('ineligible') or []) if x) or terms
-        rule = (f'真实原因是「{names}」属于早餐/加餐食材，不能换进午/晚餐。'
-                '必须如实说明餐次不适配；不得说成菜库里没有或忌口冲突，可建议换正餐菜或整餐重新生成。')
     elif reason == 'allergen':
         rule = '真实原因是候选与用户过敏/忌口冲突。如实说明已排除，不得含糊成「营养结构」。'
     elif reason == 'condition_infeasible':

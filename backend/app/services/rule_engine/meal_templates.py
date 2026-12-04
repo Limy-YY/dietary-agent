@@ -407,10 +407,10 @@ def breakfast_dedupe_ok(dishes, profiles) -> bool:
 
 
 def savory_meal_dish(dish) -> bool:
-    """午/晚餐可用的「正餐菜」判定，与 iter_template_combos 的 savory 桶同口径。
+    """生成枚举时午/晚餐可用的「正餐菜」判定。
 
-    正餐不靠水果/牛奶/坚果或早餐甜碗（B）凑结构；单菜替换也必须遵守同一口径，
-    否则「换一道菜 → 换成苹果/牛奶」会把加餐类食材塞进午/晚餐。
+    默认配餐不靠水果/牛奶/坚果或早餐甜碗（B）凑结构；用户点名单菜替换时
+    不受此限（个人偏好属软约束，由营养近似确认兜底）。
     """
     meta = profile(dish)
     return (meta.breakfast not in ('B', 'M', 'F', 'G')
@@ -421,13 +421,16 @@ def template_for(combo, meal_type):
     """Describe a practical combination; roles inform ranking, not eligibility.
 
     Food safety, dietary exclusions and nutrient limits are enforced elsewhere.
-    This function only rejects duplicate, unknown or impractically large meals.
+    This function only rejects duplicate, unknown, impractically large or
+    meal-incoherent combinations (e.g. 双主食/双汤正餐、带汤早餐).
     """
     if not combo or len({base_dish_id(d.dish_id) for d in combo}) != len(combo): return None
     ps = [profile(d) for d in combo]
     if any('未知' in p.roles for p in ps): return None
     # 早餐同餐去重：饮品 ≤ 1；同一种乳制主料 ≤ 1；独立水果 ≤ 1。午/晚/加餐不受影响。
     if meal_type == '早' and not breakfast_dedupe_ok(combo, ps): return None
+    # 早餐不配汤羹：早晨没有「一道汤当主菜」的日常吃法，粥/面本身的汤水已足够。
+    if meal_type == '早' and any('汤羹' in p.roles for p in ps): return None
     # A single item is a meal only when it is itself a reviewed composite dish;
     # plain rice, one egg or one vegetable is not nutritionally complete enough.
     if len(ps) == 1 and '复合菜' not in ps[0].roles: return None
@@ -435,8 +438,9 @@ def template_for(combo, meal_type):
         if len(ps) > 4: return None
         return '简易营养早餐' if len(ps) <= 2 else '灵活早餐搭配'
     if meal_type not in ('午','晚') or len(ps) > 4: return None
-    # 正餐同餐汤羹 ≤ 1：两道汤（如 番茄鳕鱼汤 + 紫菜蛋花汤）会挤掉实菜与主食，
-    # 枚举与单菜替换共用此口径；早餐的汤羹一致性由 breakfast_shape 单独硬校验。
+    # 午/晚正餐同餐只允许 1 道主食、1 道汤羹：双主食会双碳水，
+    # 双汤（如 番茄鳕鱼汤 + 紫菜蛋花汤）会挤掉实菜。枚举与单菜校验共用此口径。
+    if sum('主食' in p.roles for p in ps) > 1: return None
     if sum('汤羹' in p.roles for p in ps) > 1: return None
     roles = set().union(*(p.roles for p in ps))
     if {'蛋白质菜','蔬菜'} <= roles: return '蛋白质蔬菜搭配'

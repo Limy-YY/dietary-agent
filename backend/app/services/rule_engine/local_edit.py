@@ -6,7 +6,7 @@ from .models import Candidate, DishPortion
 from .candidates import (combo_totals, hard_filter_reasons, hard_budget_failures,
                          _within, _micro_totals, _score, _soft_avoid_hits)
 from .quality import dish_roles, structure_penalty, repetition_cost
-from .meal_templates import template_for, savory_meal_dish, main_dish, selection_key
+from .meal_templates import template_for, main_dish, selection_key
 from .explain import make_why_text, make_eating_order_advice
 from .errors import HardConstraintUnsatisfiable, InsufficientData
 
@@ -183,8 +183,7 @@ def replace_dish_candidates_detailed(portions, dish_id, dishes, target, targets,
     full: list[Candidate] = []
     partial: list[Candidate] = []
     scores: dict[int, float] = {}
-    diag = {'query_terms': terms, 'matched_dishes': [], 'partial_dishes': [],
-            'meal_ineligible': [], 'rejected': []}
+    diag = {'query_terms': terms, 'matched_dishes': [], 'partial_dishes': [], 'rejected': []}
     for f in dishes:
         if f.dish_id in used or (replacement_id and f.dish_id != replacement_id):
             continue
@@ -201,13 +200,6 @@ def replace_dish_candidates_detailed(portions, dish_id, dishes, target, targets,
             if hits == 0 or (hits < len(terms) and hits < min_hits):
                 continue
             is_full = hits == len(terms)
-        # 午/晚只换正餐菜：与生成枚举同口径，避免「换成苹果/牛奶」把加餐类食材塞进正餐。
-        # 命中查询的菜名记进 meal_ineligible，供上层如实解释「这属于早餐/加餐食材」。
-        if target.meal_type in ('午', '晚') and not savory_meal_dish(f):
-            if terms and hit_score > 0:
-                diag['meal_ineligible'].append(f.name)
-            continue
-        if terms:
             if is_full:
                 diag['matched_dishes'].append(f.name)
             else:

@@ -39,7 +39,7 @@ class TemplateTests(unittest.TestCase):
         changed=SimpleNamespace(dish_id='DISH-001',name='changed')
         self.assertIsNone(template_for([changed], '早'))
     def test_valid(self):
-        for keys,mt in [(('030',),'早'),(('059','014'),'早'),(('049','014'),'早'),(('049','013'),'早'),(('122','127','129'),'早'),(('121','139','146'),'午'),(('058','019','023','045'),'午'),(('046','006','043'),'晚'),(('029','010'),'午'),(('055','005'),'午')]:
+        for keys,mt in [(('030',),'早'),(('059','014'),'早'),(('049','014'),'早'),(('122','127','129'),'早'),(('121','139','146'),'午'),(('058','019','023','045'),'午'),(('046','006','043'),'晚'),(('029','010'),'午'),(('055','005'),'午')]:
             with self.subTest(keys=keys,mt=mt): self.assertIsNotNone(template_for(combo(*keys),mt))
         for keys,mt in [(('030','056'),'早'),(('049','056','014'),'早'),(('121','129','148'),'午'),(('121','131','148'),'晚')]:
             with self.subTest(keys=keys,mt=mt): self.assertIsNotNone(template_for(combo(*keys),mt))
@@ -95,6 +95,21 @@ class TemplateTests(unittest.TestCase):
         self.assertFalse(any({'DISH-133','DISH-138'}<=x for x in ids))
         self.assertTrue(any({'DISH-117','DISH-133'}<=x for x in ids))
 
+    def test_breakfast_no_soup(self):
+        # 早餐不配汤羹：小米粥 + 菠菜鸡蛋汤、馒头 + 紫菜蛋花汤均拒绝
+        self.assertIsNone(template_for(combo('049','013'),'早'))
+        self.assertIsNone(template_for(combo('122','045'),'早'))
+        # 小米粥 + 鸡蛋仍合法；加餐不受影响
+        self.assertIsNotNone(template_for(combo('049','014'),'早'))
+        self.assertIsNotNone(template_for(combo('013','045'),'加餐'))
+
+    def test_lunch_dinner_single_staple(self):
+        # 午/晚同餐只允许 1 道主食：米饭 + 面条/复合主食拒绝
+        self.assertIsNone(template_for(combo('046','125'),'午'))
+        self.assertIsNone(template_for(combo('121','029'),'晚'))
+        self.assertIsNotNone(template_for(combo('121','139','146'),'午'))
+        self.assertIsNotNone(template_for(combo('029','010'),'午'))
+
     def test_lunch_dinner_single_soup(self):
         # 米饭 + 菠菜鸡蛋汤 + 紫菜蛋花汤：两道汤拒绝；汤 + 蔬菜 + 米饭仍合法
         self.assertIsNone(template_for(combo('121','013','045'),'午'))
@@ -103,7 +118,7 @@ class TemplateTests(unittest.TestCase):
         self.assertIsNotNone(template_for(combo('121','013','148'),'午'))
 
     def test_savory_meal_dish(self):
-        # 午/晚正餐菜判定与生成枚举同口径：水果/奶类/坚果/早餐甜碗不算正餐菜
+        # 生成枚举的正餐菜判定：水果/奶类/坚果/早餐甜碗不计入午/晚默认配餐
         for key in ('131','133','138','129','130','030','059'):
             with self.subTest(key=key): self.assertFalse(savory_meal_dish(mock(key)))
         for key in ('121','013','045','127','148'):

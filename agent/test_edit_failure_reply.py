@@ -27,17 +27,6 @@ class EditFailureReplyTests(unittest.TestCase):
         self.assertIn("没有同时含牛肉、榴莲的菜", text)
         self.assertIn("白萝卜炖牛肉", text)
 
-    def test_meal_type_infeasible_is_honest(self):
-        data = {"reason": "meal_type_infeasible", "terms": ["苹果"], "ineligible": ["苹果"]}
-        text = agent._edit_failure_reply(data)
-        self.assertIn("早餐/加餐", text)
-        self.assertIn("苹果", text)
-        self.assertNotIn("菜库里没有", text)
-        self.assertNotIn("忌口", text)
-        ctx = agent._edit_failure_context(data, "raw")
-        self.assertIn("餐次不适配", ctx)
-        self.assertIn("不得说成菜库里没有", ctx)
-
     def test_nutrition_reason(self):
         text = agent._edit_failure_reply(
             {"reason": "nutrition_infeasible", "terms": ["牛肉", "萝卜"]}

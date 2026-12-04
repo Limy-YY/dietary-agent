@@ -1177,8 +1177,6 @@ def _replace_failure_reason(diag: dict, query: str) -> str:
     if not (query or '').strip():
         return 'no_feasible_dish'
     if not diag.get('matched_dishes'):
-        if diag.get('meal_ineligible'):
-            return 'meal_type_infeasible'
         return 'partial_match' if diag.get('partial_dishes') else 'no_matching_dish'
     blob = ' '.join(str(x.get('reason') or '') for x in (diag.get('rejected') or []))
     if any(k in blob for k in ('过敏', 'allergen', '排除')):
@@ -1209,14 +1207,10 @@ def _replacement_options(pool, old_ids: set[str], limit: int = 3) -> list[dict]:
     return out
 
 
-def _replace_failure_message(reason: str, terms: list[str], partial: list[str],
-                            ineligible: list[str] | None = None) -> str:
+def _replace_failure_message(reason: str, terms: list[str], partial: list[str]) -> str:
     term_text = '、'.join(terms)
     if reason == 'no_matching_dish':
         return f'菜库里没有同时含「{term_text}」的菜，原方案保留；可换个食材组合，或按其中一种食材再找'
-    if reason == 'meal_type_infeasible':
-        names = '、'.join(ineligible or [])
-        return f'「{names or term_text}」属于早餐/加餐食材，不适合换进午/晚正餐；可换一道正餐菜，或整餐重新生成'
     if reason == 'partial_match':
         tail = f'；相近的有：{"、".join(partial)}' if partial else ''
         return f'没有同时含「{term_text}」的菜{tail}。原方案保留'
@@ -1250,11 +1244,10 @@ def replace_dish(req: DishReplaceRequest, user_id: str = CurrentUser, db: Sessio
             reason = _replace_failure_reason(diag, req.replacement_query)
             terms = diag.get('query_terms') or []
             partial = (diag.get('partial_dishes') or [])[:3]
-            ineligible = (diag.get('meal_ineligible') or [])[:3]
             raise BizError(
                 BizCode.PLAN_GENERATION_FAILED,
-                _replace_failure_message(reason, terms, partial, ineligible),
-                data={'reason': reason, 'terms': terms, 'partial': partial, 'ineligible': ineligible},
+                _replace_failure_message(reason, terms, partial),
+                data={'reason': reason, 'terms': terms, 'partial': partial},
             )
         best = pool[0]
         # 硬拦截：禁止单餐出现两种主食（哪怕用户明确点名替换）
@@ -1326,11 +1319,10 @@ def replace_dish_options(req: DishReplaceRequest, user_id: str = CurrentUser,
             reason = _replace_failure_reason(diag, req.replacement_query)
             terms = diag.get('query_terms') or []
             partial = (diag.get('partial_dishes') or [])[:3]
-            ineligible = (diag.get('meal_ineligible') or [])[:3]
             raise BizError(
                 BizCode.PLAN_GENERATION_FAILED,
-                _replace_failure_message(reason, terms, partial, ineligible),
-                data={'reason': reason, 'terms': terms, 'partial': partial, 'ineligible': ineligible},
+                _replace_failure_message(reason, terms, partial),
+                data={'reason': reason, 'terms': terms, 'partial': partial},
             )
         old_ids = {d.dish_id for d in old.dishes}
         return api_success({'options': _replacement_options(pool, old_ids, 3)})
