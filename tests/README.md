@@ -27,6 +27,17 @@ python tests/check_data_consistency.py                                          
 
 > `conftest.py` 把 `agent/`、`backend/` 挂到 `sys.path`，使意图回归与硬约束画像回归只读依赖纯计算 / 确定性路由，不碰 DB/LLM/网络。
 
+## 全量一次跑（β 收口）
+
+```bash
+PYTHONPATH=backend python -m pytest backend/tests agent -q
+```
+
+- 必须带 `PYTHONPATH=backend`，否则收集阶段报 `No module named 'app'`。
+- 基线：**345 passed + 55 subtests**（master `64afda5`）。单独跑两个目录分别是 `backend/tests` 168 passed、`agent` 177 passed。
+- 命名约束：`agent/` 与 `backend/tests/` 都没有 `__init__.py`，pytest 走 prepend 导入模式，**两个目录不能出现同名测试文件**，否则整次收集直接中断（`import file mismatch`）。`agent/test_v21_local_edits.py` 因与 `backend/tests/test_v21_local_edits.py` 撞名，已改为 `agent/test_v21_agent_local_edits.py`。
+- 另外两条路子实测都不可行：给两个目录补 `__init__.py`，或加 `--import-mode=importlib`，都会让 `agent/` 下 19 个依赖同级导入的测试收集失败。所以约定是**同名就改名**，不要动导入模式。
+
 ## 与其他测试资产的关系
 
 | 资产 | 位置 | 说明 |
