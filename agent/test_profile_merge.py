@@ -61,6 +61,36 @@ class ProfilePatchUnitTests(unittest.TestCase):
         self.assertNotIn("年龄", text.split("还差：")[1])
         self.assertIn("已记下", text)
 
+    def test_repeat_clarify_does_not_relay_full_draft(self):
+        draft = agent._regex_profile_patch(FULL_PLAN_REQUEST)
+        text = agent._profile_clarify_text(draft, ["gender"], repeat=True)
+        self.assertIn("还差：性别", text)
+        self.assertNotIn("已记下", text)
+        self.assertNotIn("175cm", text)
+
+    def test_clarify_reply_answers_question_and_appends_missing_suffix(self):
+        st = {"_last_turn": {}}
+        draft = agent._regex_profile_patch(FULL_PLAN_REQUEST)
+        with patch.object(agent, "_llm", return_value=object()), \
+             patch.object(agent.bc, "rag_query", return_value={}), \
+             patch.object(agent, "_llm_reply",
+                          return_value={"messages": [], "fallback": "x"}) as llm_reply:
+            out = agent._profile_clarify_reply(
+                st, draft, ["gender"], FULL_PLAN_REQUEST, []
+            )
+        self.assertIn("性别", out["suffix"])
+        self.assertEqual(out["narration"]["first_token_timeout_s"], 20.0)
+        self.assertEqual(st["_last_turn"]["profile_missing"], ["gender"])
+        # 模型拿到的是用户原问题，而不是只让它追问档案。
+        self.assertIn("少油少盐", llm_reply.call_args[0][1])
+
+    def test_plan_clarify_does_not_offer_build_chip(self):
+        out = agent._suggestions(
+            {"text": "还差：性别"},
+            {"kind": "plan_day", "has_profile": False, "profile_missing": ["gender"]},
+        )
+        self.assertEqual(out, [])
+
 
 class ProfileMergeFlowTests(unittest.TestCase):
     """走 _run 的多轮链路：第 1 轮只缺性别，第 2 轮建档，第 3 轮补性别并重放配餐。"""
@@ -83,6 +113,7 @@ class ProfileMergeFlowTests(unittest.TestCase):
 
     def test_multiturn_profile_then_replay_original_plan(self):
         with patch.object(agent, "_extract_profile_patch", return_value={}), \
+             patch.object(agent, "_llm", return_value=None), \
              patch.object(agent, "_load_profile", side_effect=self._fake_load_profile), \
              patch.object(agent.bc, "upsert_profile", side_effect=self._fake_upsert), \
              patch.object(agent, "_run_plan", return_value={"text": "plan-ok", "blocks": []}) as run_plan:

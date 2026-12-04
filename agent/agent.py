@@ -803,12 +803,23 @@ def _patch_is_trusted(message: str, patch: dict) -> bool:
     return False
 
 
-def _profile_clarify_text(draft: dict | None, missing: list[str]) -> str:
-    """由代码生成追问文案：只列草稿里真实存在的字段，缺什么问什么。"""
+_PROFILE_FIELD_LABELS = {
+    "gender": "性别", "age": "年龄", "height_cm": "身高",
+    "weight_kg": "体重", "goal_code": "健康目标",
+}
+
+
+def _profile_clarify_text(draft: dict | None, missing: list[str], *,
+                          repeat: bool = False) -> str:
+    """由代码生成追问文案：只列草稿里真实存在的字段，缺什么问什么。
+
+    repeat=True 时是同一缺项被再次追问，不再复述整段「已记下」清单，
+    避免多轮追问像复读机。
+    """
     data = draft or {}
-    labels = {"gender": "性别", "age": "年龄", "height_cm": "身高",
-              "weight_kg": "体重", "goal_code": "健康目标"}
-    asks = "、".join(labels.get(key, key) for key in missing)
+    asks = "、".join(_PROFILE_FIELD_LABELS.get(key, key) for key in missing)
+    if repeat:
+        return f"还差：{asks}。其他信息我都记着，直接补充{asks}就行。"
     got: list[str] = []
     if data.get("gender"):
         got.append(str(data["gender"]))
@@ -832,6 +843,83 @@ def _profile_clarify_text(draft: dict | None, missing: list[str]) -> str:
     if got:
         return f"已记下：{'、'.join(got)}。建档还差：{asks}。补充后我就为你建档配餐。"
     return f"建档还差这些信息：{asks}。补充后我再为你建档配餐。"
+
+
+def _profile_question_query(draft: dict | None) -> str:
+    """把草稿里的硬约束拼成检索 query，让追问轮也能回答「要注意什么」。"""
+    data = draft or {}
+    parts: list[str] = []
+    goal = data.get("goal_code")
+    if goal in _GOAL_LABELS:
+        parts.append(_GOAL_LABELS[goal])
+    for cid in (data.get("conditions") or {}):
+        parts.append(_CONDITION_LABELS.get(cid, str(cid)))
+    for allergen in data.get("allergies") or []:
+        parts.append(f"{allergen}过敏")
+    parts.extend(["少油少盐", "膳食注意事项"])
+    return " ".join(dict.fromkeys(parts))
+
+
+def _profile_clarify_suffix(missing: list[str], repeat: bool) -> str:
+    """确定性追加在正文末尾的缺项追问；正文交给 LLM 答其它问题。"""
+    asks = "、".join(_PROFILE_FIELD_LABELS.get(key, key) for key in missing)
+    if repeat:
+        return f"\n\n还差{asks}没补上，其他信息我都记着。直接补充一下就行。"
+    return f"\n\n建档还差：{asks}。补上后我就按你的要求排餐，并把每餐热量一起给你。"
+
+
+def _profile_clarify_reply(st: dict, draft: dict | None, missing: list[str],
+                           message: str, history: list | None) -> dict:
+    """档案未齐但用户还问了别的问题：先答问题，再由确定性 suffix 追问缺项。
+
+    旧实现直接返回模板，导致用户附带的「每餐热量 / 注意事项」被整段吞掉，
+    且每次追问都复述同一串「已记下」。这里让 LLM 用检索资料回答非阻塞问题，
+    缺项追问仍由代码兜底，不被模型自由发挥。
+    """
+    repeat = st.get("_profile_clarify") == tuple(missing)
+    st["_profile_clarify"] = tuple(missing)
+    st["_last_turn"]["profile_missing"] = list(missing)
+    suffix = _profile_clarify_suffix(missing, repeat)
+    fallback = _profile_clarify_text(draft, missing, repeat=repeat)
+    if _llm() is None:
+        return {"text": fallback, "blocks": []}
+
+    query = _profile_question_query(draft)
+    try:
+        result = bc.rag_query(query, 5)
+        items = _rag_items(result)
+        content, sources, docs = _rag_material(items, query=query)
+    except Exception:
+        content, sources, docs = "", [], {}
+
+    constraints = _profile_constraints(draft)
+    system = (
+        SYSTEM_INSTRUCTION
+        + "\n你正在回答一位档案还没补全、暂时不能配餐的用户。"
+          "本轮只回答用户附带的问题（注意事项、油盐、疾病忌口、过敏替代、每餐热量等）；"
+          "不要生成配餐方案，也不要编造每餐热量或份量——热量必须等档案补齐后按目标计算，"
+          "可以说明补上后马上给他算。"
+          "缺项追问由系统在正文末尾统一补上：正文不要追问字段，也不要复述「已记下」清单。"
+          "有资料就引用 [n]；资料没覆盖的只给一般性建议，不给具体数值。"
+        + _FMT + _QA_TONE
+    )
+    prompt = (
+        (f"{constraints}\n\n" if constraints else "")
+        + f"问题：{message}\n\n编号检索资料：\n"
+        + (content or "（本轮没有检索到专门资料）")
+    )
+    narration = _llm_reply(system, prompt, fallback, history, temperature=0.6)
+    # 这类回答要先检索再组织，首 token 常超过默认 6s；单独放宽，避免被流式预算
+    # 判定超时后退回「已记下…」模板（用户会以为没回答问题）。
+    narration["first_token_timeout_s"] = 20.0
+    return {
+        "narration": narration,
+        "suffix": suffix,
+        "sources": sources,
+        "disclaimer": _MEDICAL_DISCLAIMER,
+        "blocks": [],
+        "_citation_docs": docs,
+    }
 
 
 def _persist_profile_from_patch(user_id: str, patch: dict,
@@ -2765,23 +2853,30 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
         if kind in _PLAN_INTENTS:
             st["_pending_plan"] = {"message": message, "intent": intent}
             if missing:
-                return {"text": _profile_clarify_text(draft, missing), "blocks": []}
+                # 用户这一轮往往同时问了「多少热量 / 注意什么」：先答能答的，
+                # 缺项追问由确定性 suffix 补在末尾，避免整段被表单式追问吞掉。
+                return _profile_clarify_reply(st, draft, missing, message, history)
             profile, user_id = _persist_profile_from_patch(user_id, draft)
             if profile is None:
                 return {"text": "档案信息写入未成功，请检查后再试一次。", "blocks": []}
             st.pop("_profile_draft", None)
             st.pop("_pending_plan", None)
+            st.pop("_profile_clarify", None)
             st["_last_turn"]["has_profile"] = True
             _st("档案已建立，继续为你配餐")
             return _run_plan(user_id, profile, message, kind, intent, history, on_status, st, context)
         if missing:
             if kind == "profile_build":
-                return {"text": _profile_clarify_text(draft, missing), "blocks": []}
+                st["_last_turn"]["profile_missing"] = list(missing)
+                repeat = st.get("_profile_clarify") == tuple(missing)
+                st["_profile_clarify"] = tuple(missing)
+                return {"text": _profile_clarify_text(draft, missing, repeat=repeat), "blocks": []}
         elif kind != "profile_build":
             # 草稿已经齐了、本轮不是建档意图（如只补了一句「男」）：先建档，再重放待办配餐。
             profile, user_id = _persist_profile_from_patch(user_id, draft)
             if profile is not None:
                 st.pop("_profile_draft", None)
+                st.pop("_profile_clarify", None)
                 st["_last_turn"]["has_profile"] = True
                 pending = st.pop("_pending_plan", None)
                 if pending:
@@ -2811,12 +2906,16 @@ def _run(user_id: str, message: str, history: list | None = None, on_status=None
         missing = _profile_missing_fields(merged)
         if missing:
             st["_profile_draft"] = merged
-            return {"text": _profile_clarify_text(merged, missing), "blocks": []}
+            st["_last_turn"]["profile_missing"] = list(missing)
+            repeat = st.get("_profile_clarify") == tuple(missing)
+            st["_profile_clarify"] = tuple(missing)
+            return {"text": _profile_clarify_text(merged, missing, repeat=repeat), "blocks": []}
         # P0-4：合并式写档；已有档案的过敏 / 疾病不会被空列表覆盖。
         new_profile, new_uid = _persist_profile_from_patch(user_id, merged, existing=profile)
         if new_profile is not None:
             profile, user_id = new_profile, new_uid
             st.pop("_profile_draft", None)
+            st.pop("_profile_clarify", None)
         if profile is None:
             return {"text": "档案信息写入未成功，请检查后再试一次。", "blocks": []}
         # 建档成功后档案已存在，快捷追问不应再推荐「现在建档」。
@@ -3405,6 +3504,10 @@ def _suggestions(result: dict, turn: dict | None = None) -> list[str]:
     if kind in ("plan_day", "plan_week", "plan_meal", "plan_custom"):
         # 走到这里说明方案没生成出来（或没落卡），提示可重试，而不是操作不存在的餐卡。
         if has_profile is False:
+            # 正在追问建档缺项：chip 点了也推进不了，宁可不展示，
+            # 也避免把用户引到「现在建档」后得到一句重复追问。
+            if turn.get("profile_missing"):
+                return []
             return ["现在建档", "查营养素推荐量"]
         return ["重新排一次", "排一周的餐", "查营养素推荐量"]
     if kind in ("swap_candidate", "choose_candidate", "confirm"):

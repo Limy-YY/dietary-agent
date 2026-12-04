@@ -226,7 +226,8 @@ async def _stream(req: AgentChatRequest):
                 if budget <= 0:
                     abandoned.set()
                     break
-                wait = min(budget, config.NARRATION_FIRST_TOKEN_TIMEOUT_S) if first_token else budget
+                wait = min(budget, float(narration.get("first_token_timeout_s")
+                                          or config.NARRATION_FIRST_TOKEN_TIMEOUT_S)) if first_token else budget
                 try:
                     tok = await asyncio.wait_for(token_q.get(), timeout=wait)
                 except asyncio.TimeoutError:
