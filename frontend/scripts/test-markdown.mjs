@@ -46,6 +46,25 @@ const cases = [
     input: '代码 `<small>不转换</small>`',
     includes: ['<code>&lt;small&gt;不转换&lt;/small&gt;</code>'],
     excludes: ['md-disclaimer']
+  },
+  {
+    name: '未闭合的 <small> 自动补齐，不把后续正文括进小字',
+    input: '<small>没有收尾',
+    includes: ['<small class="md-disclaimer">没有收尾</small></p>']
+  },
+  {
+    name: '跨段落未闭合只闭合本段，不污染下一段',
+    input: '<small>第一段开头\n\n第二段正文',
+    includes: [
+      '<small class="md-disclaimer">第一段开头</small></p>',
+      '<p>第二段正文</p>'
+    ]
+  },
+  {
+    name: '代码块里的未闭合 <small> 不补标签',
+    input: '```\n<small>代码\n```',
+    includes: ['&lt;small&gt;代码'],
+    excludes: ['md-disclaimer']
   }
 ]
 

@@ -49,6 +49,24 @@ md.inline.ruler.before('html_inline', 'md_small', (state, silent) => {
 md.renderer.rules.md_small_open = () => '<small class="md-disclaimer">'
 md.renderer.rules.md_small_close = () => '</small>'
 
+// 模型漏写 </small> 时补齐闭合：inline 规则按段落推进，未闭合的 open 会留在该 inline
+// 的最后，浏览器随即把后续同级节点全收进 small，整段正文变灰。这里在 inline 解析后按
+// 「每个 inline token 内 open/close 配平」补 close token；跨段落的孤立 </small> 仍按文本转义。
+md.core.ruler.push('md_small_balance', (state) => {
+  for (const token of state.tokens) {
+    if (token.type !== 'inline' || !token.children) continue
+    let depth = 0
+    for (const child of token.children) {
+      if (child.type === 'md_small_open') depth += 1
+      else if (child.type === 'md_small_close') depth -= 1
+    }
+    for (; depth > 0; depth -= 1) {
+      token.children.push(new state.Token('md_small_close', 'small', -1))
+    }
+  }
+  return true
+})
+
 // LLM 常把表格写成「制表符分隔」而不是 GFM 的「| … | … |」；这里把连续的制表符行转成竖线表格。
 function normalizeTables(text) {
   const lines = text.split('\n')
