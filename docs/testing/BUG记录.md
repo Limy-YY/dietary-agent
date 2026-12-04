@@ -111,6 +111,7 @@
 | BUG-091 | 午/晚同餐可组合两道汤（含「两道汤当一餐」） | 规则引擎正餐组合 | 已修（2026-12-04） |
 | BUG-092 | 单菜替换可把水果/牛奶/甜碗换进午/晚正餐 | 规则引擎替换检索 / Agent 叙事 | 已修（2026-12-04） |
 | BUG-093 | 「换掉午餐的白米饭」没给替代选择，自动挑成杂粮饭并只让用户接受/拒绝 | Agent 换菜流程 / 后端替换候选 | 已修（2026-12-04） |
+| BUG-095 | 未闭合的 `<small>` 把整段正文吞进免责小字 | 前端 Markdown 渲染 | 已修（2026-12-04，PR #42） |
 
 ---
 
@@ -1109,3 +1110,12 @@
   - 失败原因新增 `meal_type_infeasible`：后端返回「属于早餐/加餐食材，不适合换进午/晚正餐」，Agent 按真实原因如实说明，不再误报「菜库里没有」或「忌口冲突」。
 - **状态**：已修（2026-12-04）。
 - **验证**：新增 `test_savory_meal_dish`、`test_lunch_replacement_rejects_snack_food`、`test_meal_type_infeasible_is_honest`；真实库复验：午餐「苹果/牛奶/猕猴桃/酸奶」替换候选均 0，失败原因 `meal_type_infeasible`；「牛肉和萝卜」「菠菜」替换仍正常返回候选。后端 116 条、Agent 178 条单测全过。
+
+## BUG-095 · 模型漏写 `</small>` 时免责小字吞掉后续正文
+
+- **现象**：Agent 正文写 `<small>免责说明` 但漏了收尾标签时，后续同级正文被一并收进 `<small>`，整段回答渲染成灰色免责小字。
+- **层面**：前端 Markdown 渲染（[markdown.js](github仓库/frontend/src/utils/markdown.js)）。
+- **根因**：`md_small` 是 inline 级规则，每个段落的 inline token 内未闭合的 open 不带 close；渲染成 HTML 后浏览器把后续节点并入 `<small>`，渲染层未做开闭配平。
+- **修复**：新增 core 规则 `md_small_balance`，在 inline 解析后统计每个 inline 内 `md_small_open`/`md_small_close` 的深度，对未闭合的 open 在本段末尾补 `md_small_close`；跨段落不补、代码块内的字面文本不处理，孤立 `</small>` 仍按文本转义。
+- **状态**：已修（2026-12-04，PR #42 / 7d0298c）。
+- **验证**：`test-markdown.mjs` 从 7 条扩到 10 条（未闭合自动补齐、跨段落不污染、代码块不补标签），`npm run test:markdown` 10/10 通过；`npm run build` 无报错。
