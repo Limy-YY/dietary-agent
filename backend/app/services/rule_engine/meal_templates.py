@@ -390,9 +390,20 @@ def breakfast_dairy_unique(dishes) -> bool:
     return True
 
 
+def breakfast_single_fruit(profiles) -> bool:
+    """早餐同餐「独立水果菜」最多 1 道（水果是加餐位，不与另一水果抢位）。
+
+    只数单独作为一道菜的水果（如 橙子 + 猕猴桃 并排出现）；
+    含水果的复合甜碗（如 燕麦香蕉酸奶碗，roles 同时含主食）本身算一道主食，
+    不占用该位，因此「甜碗 + 1 种水果」仍合法。
+    """
+    return sum(1 for p in profiles if '水果' in p.roles and '主食' not in p.roles) <= 1
+
+
 def breakfast_dedupe_ok(dishes, profiles) -> bool:
     """早餐同餐去重的唯一事实来源，供 template_for / breakfast_shape 共用。"""
-    return breakfast_single_drink(profiles) and breakfast_dairy_unique(dishes)
+    return (breakfast_single_drink(profiles) and breakfast_dairy_unique(dishes)
+            and breakfast_single_fruit(profiles))
 
 
 def template_for(combo, meal_type):
@@ -404,7 +415,7 @@ def template_for(combo, meal_type):
     if not combo or len({base_dish_id(d.dish_id) for d in combo}) != len(combo): return None
     ps = [profile(d) for d in combo]
     if any('未知' in p.roles for p in ps): return None
-    # 早餐同餐去重：饮品 ≤ 1；同一种乳制主料 ≤ 1。午/晚/加餐不受影响。
+    # 早餐同餐去重：饮品 ≤ 1；同一种乳制主料 ≤ 1；独立水果 ≤ 1。午/晚/加餐不受影响。
     if meal_type == '早' and not breakfast_dedupe_ok(combo, ps): return None
     # A single item is a meal only when it is itself a reviewed composite dish;
     # plain rice, one egg or one vegetable is not nutritionally complete enough.

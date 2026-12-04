@@ -102,6 +102,7 @@
 | BUG-080 | 部署 `.env` 缺 `DEEPSEEK_BASE_URL`（本地有、部署无） | 部署配置 | 已修复（2026-12-03） |
 | BUG-081 | 新账号首登 `GET /api/profile` 404 被误认为故障 | 前端/契约口径 | 非缺陷，口径已补充（2026-12-03） |
 | BUG-082 | 游客首登问候气泡「现在建档」点击无反应（模板引用了未定义函数） | 前端对话页 | 已修（2026-12-03） |
+| BUG-090 | 早餐同餐出现两道水果（燕麦牛奶粥 + 橙子 + 猕猴桃） | 规则引擎早餐组合/校验 | 已修（2026-12-04） |
 
 ---
 
@@ -990,3 +991,12 @@
   - 前端新增 `planDateLabel()` / `planTitleFor()`，`normalizeMealCard`、`normalizeCurrentPlan` 优先用 Agent 标题、缺省按 `start_date` 推导；单日卡片副标题显式展示方案日期。
   - 叙事锚定：`_plan_brief` 首行输出「方案日期：YYYY-MM-DD（明天）」，`_NARRATE_SYSTEM` / `_REVIEW_SYSTEM` 要求正文日期必须与方案数据一致。
 - **验证**：新增 `test_plan_flow` 三条快路径用例（明天/明日/明天开始一周）与 `test_v21_target_resolver` 明日/次日用例；全量 138 条 Agent 单测全部通过；`npm run build` 通过。直接调用 `meal_card_block`，明日单日方案输出 `title=🗓️ 明天三餐 · 12-05`、`date_label=明天 · 12-05`，`_plan_brief` 首行为「方案日期：2026-12-05（明天）」。本地全栈经 `/api/agent/chat` 实测「帮我配明天的三餐」与「生成明日的一日三餐」：正文均为「明天（12月5日）…」，餐卡 `title=🗓️ 明天三餐 · 12-05`、`start_date/end_date/slot_date=2026-12-05`，正文无「今天」。
+
+## BUG-090 · 早餐同餐出现两道水果（燕麦牛奶粥 + 橙子 + 猕猴桃）
+
+- **现象**：网页验收时早餐候选出现「燕麦牛奶粥 + 橙子 + 猕猴桃」，同一餐两道独立水果。
+- **层面**：规则引擎早餐组合与硬校验（[meal_templates.py](github仓库/backend/app/services/rule_engine/meal_templates.py)、[portion_policy.py](github仓库/backend/app/services/rule_engine/portion_policy.py)）。
+- **根因**：早餐枚举的「1 主食 + 2 非蛋白配菜」路径（湿主食/干主食各一条）把 8 种水果和牛奶/酸奶放进同一个配菜桶，只按 `template_for` 去重；而 BUG-062 的去重只拦「双饮品」和「同一种乳制主料」，从未限制水果数量。橙子（133）与猕猴桃（138）互不重复，于是被合法枚举出来；打分侧也没有水果数量惩罚，排到前排后进入餐卡。
+- **修复**：新增 `breakfast_single_fruit()`：早餐同餐「独立水果菜」最多 1 道，并入 `breakfast_dedupe_ok()` 这一唯一事实来源，`template_for`（生成/替换/局部编辑）与 `breakfast_shape`（份量校验）同时生效。含水果的复合甜碗（如燕麦香蕉酸奶碗，roles 兼含主食+水果）算一道主食，不占水果位，「甜碗 + 1 种水果」仍合法；午/晚/加餐不受影响。
+- **状态**：已修（2026-12-04）。
+- **验证**：新增 `test_breakfast_single_fruit_rule` / `test_breakfast_enumeration_blocks_two_fruits` / `test_breakfast_rejects_two_fruits`：`117+133+138` 早返回 `None`，`117+133`、`122+129+131`、`030+133` 仍合法，加餐 `133+138` 不受影响；枚举结果不再产出双水果组合。相关规则引擎单测 24 条 + 关联模块 15 条全过。

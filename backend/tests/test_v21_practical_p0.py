@@ -50,6 +50,14 @@ class Practical(unittest.TestCase):
         self.assertTrue(breakfast_shape([p(oats),p(milk),p(fruit)],'早'))
         self.assertFalse(breakfast_shape([p(oats),p(milk),p(yogurt)],'早'))  # 双饮品
 
+    def test_breakfast_rejects_two_fruits(self):
+        oats=dish('DISH-117','燕麦牛奶粥',[['燕麦片',50],['牛奶',250]])
+        orange=dish('DISH-133','橙子',[['橙子',150]])
+        kiwi=dish('DISH-138','猕猴桃',[['猕猴桃',100]])
+        p=lambda d:N(facts=d,servings=1.)
+        self.assertFalse(breakfast_shape([p(oats),p(orange),p(kiwi)],'早'))
+        self.assertTrue(breakfast_shape([p(oats),p(orange)],'早'))
+
     def test_breakfast_double_drink_without_sweet_bowl(self):
         milk=dish('DISH-129','纯牛奶',[['牛奶',300]])
         yogurt=dish('DISH-130','原味酸奶',[['酸奶',100]])

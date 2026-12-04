@@ -118,7 +118,7 @@ def breakfast_shape(portions,meal_type):
     # 先于甜碗分支执行，避免 sweet 分支提前 return 短路一致性校验。
     if not breakfast_coherent(metas):
         return False
-    # 同餐去重：饮品 ≤ 1；同一种乳制主料 ≤ 1（与 template_for 共用同一口径）。
+    # 同餐去重：饮品 ≤ 1；同一种乳制主料 ≤ 1；独立水果 ≤ 1（与 template_for 共用同一口径）。
     if not breakfast_dedupe_ok(facts, metas):
         return False
     # Sweet bowls combine with milk/soy drink or fruit, not a cooked savoury

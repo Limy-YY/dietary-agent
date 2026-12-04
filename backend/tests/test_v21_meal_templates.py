@@ -3,7 +3,7 @@ import sys, unittest
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from app.services.rule_engine.meal_templates import (CATALOG,profile,template_for,iter_template_combos,staple_key,selection_key,retain_pool,non_staple_base_ids,is_breakfast_drink,breakfast_dairy_unique)
+from app.services.rule_engine.meal_templates import (CATALOG,profile,template_for,iter_template_combos,staple_key,selection_key,retain_pool,non_staple_base_ids,is_breakfast_drink,breakfast_dairy_unique,breakfast_single_fruit)
 from app.services.rule_engine.models import DishFacts
 
 def mock(key):
@@ -75,6 +75,25 @@ class TemplateTests(unittest.TestCase):
         yogurt=SimpleNamespace(dish_id='DISH-130',name='原味酸奶',ingredient_names=['酸奶'])
         self.assertIsNone(template_for([oats,yogurt],'早'))
         self.assertIsNotNone(template_for([oats,milk],'早'))
+
+    def test_breakfast_single_fruit_rule(self):
+        # 燕麦牛奶粥（湿主食）+ 橙子 + 猕猴桃：同一餐两道独立水果，拒绝
+        self.assertIsNone(template_for(combo('117','133','138'),'早'))
+        # 只配一种水果仍合法；干主食 + 牛奶 + 水果也不受影响
+        self.assertIsNotNone(template_for(combo('117','133'),'早'))
+        self.assertIsNotNone(template_for(combo('122','129','131'),'早'))
+        # 含水果的复合甜碗本身是主食，不占独立水果位
+        self.assertIsNotNone(template_for(combo('030','133'),'早'))
+        self.assertTrue(breakfast_single_fruit([profile(mock('117')),profile(mock('133'))]))
+        self.assertFalse(breakfast_single_fruit([profile(mock('133')),profile(mock('138'))]))
+        # 午/加餐不受影响
+        self.assertIsNotNone(template_for(combo('133','138'),'加餐'))
+
+    def test_breakfast_enumeration_blocks_two_fruits(self):
+        dishes=[mock('117'),mock('133'),mock('138')]
+        ids=[{d.dish_id for d in row} for row in iter_template_combos(dishes,'早')]
+        self.assertFalse(any({'DISH-133','DISH-138'}<=x for x in ids))
+        self.assertTrue(any({'DISH-117','DISH-133'}<=x for x in ids))
 
     def test_breakfast_enumeration_applies_rules(self):
         dishes=[mfact('059',[('酸奶',200),('燕麦片',50)]),mfact('129',[('牛奶',300)]),
