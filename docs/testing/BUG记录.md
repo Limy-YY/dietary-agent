@@ -258,7 +258,7 @@
 - **修复**（三层：止血 → 源头 → 前端标签）：
   1. **止血（报告去重）**：`_load_selected_window` 与 `app.recent_micro_balance` 改为对同一餐位 `(slot_date, meal_type, display_order)` 只取 `fixed_at` 最新一份（`DISTINCT ON … ORDER BY … fixed_at DESC`）。
   2. **源头（固定冲突检测 + 取代）**：`fix_plan` 新增 `replace` 入参；固定前用 `_overlapping_fixed_plans` 按「同一天同一餐次」检测重叠的 fixed 方案，并区分「完全覆盖 / 部分重叠」——无 `replace` 时返回 `2005/409`，提示里如实说明「整份作废」或「部分重叠、其余日期一并失效」，带 `replace=true` 时把旧方案标记为 `superseded`。Agent 确认流遇到 2005 追问「回复『替换』覆盖 / 回复『取消』保留」，并新增 `cancel` 意图。
-  3. **数据模型**：迁移 [database/39_方案取代与报告聚合去重_v1.2r3.sql](github仓库/database/39_方案取代与报告聚合去重_v1.2r3.sql) 新增 `meal_plan.superseded_at / superseded_by_plan_id`、状态枚举加 `superseded`、放行 `fixed → superseded` 守卫流转。
+  3. **数据模型**：迁移 [database/71_方案取代与报告聚合去重_v1.2r8.sql](github仓库/database/71_方案取代与报告聚合去重_v1.2r8.sql) 新增 `meal_plan.superseded_at / superseded_by_plan_id`、状态枚举加 `superseded`、放行 `fixed → superseded` 守卫流转（原记录引用的 `39_方案取代与报告聚合去重_v1.2r3.sql` 实际从未入库，见 BUG-083）。
   4. **前端**：`STATUS_LABELS` 补 `superseded: '已取代'`，`.status-tag.superseded` 样式；后端 `list_plans` 的 status 过滤枚举补 `superseded`。
 - **备注**：旧方案 `shopping_list` 行仍留在库内（不影响展示，当前规划只读最新 fixed）；如需清理可后续加「取代时同步失效旧清单」。
 
@@ -957,6 +957,22 @@
 - **状态**：已修（2026-12-03）。
 - **修复**：ChatPane 补 `openProfile()`，并统一 ChatPane / WelcomeScreen 两个「现在建档」入口都设置 `ui.profileMode = 'edit'`、`ui.profileOpen = true` 直开编辑态，不再先展示一次空档案视图（与 ClarifyBlock 一致）。
 - **验证**：游客登录后点击问候区「现在建档」以及「开启新对话」后点欢迎页「现在建档」，均直接打开「编辑档案」弹窗（`.profile-empty` 为 0）；`npm run build` 通过。另用 SFC 编译器扫描全部组件，模板引用未定义绑定仅此一处。
+
+## BUG-083 · 固定方案后点「替换」报 500（superseded_at 列不存在）
+
+- **现象**：用户已有一份 fixed 方案，再确认另一份覆盖同期的方案时，对话里出现「替换 / 取消」；点「替换」后回复「确认方案失败：服务器内部错误: (psycopg.errors.UndefinedColumn) column "superseded_at" of relation "meal_plan" does not exist」，新方案没有固定成功。
+- **层面**：数据库迁移缺失（后端固定接口 + 库结构）。
+- **根因**：BUG-018 的「方案取代」修复只把代码和文档写进了仓库，落库迁移文件从未入库也不曾应用。BUG-018 引用 `database/39_方案取代与报告聚合去重_v1.2r3.sql`，但仓库里 39 前缀被过敏原修订占用，该文件不存在，`migrations.manifest` 也没有登记。运行库仍是 v1.2r2 基线，三处都不满足：
+  1. `app.meal_plan` 没有 `superseded_at` / `superseded_by_plan_id` 列 —— `fix_plan` 的单条 UPDATE 在解析期就报 `UndefinedColumn`（本次直接报错点）；
+  2. `meal_plan_status_check` 只允许 `draft/candidates/fixed`，写 `status='superseded'` 会被拒绝；
+  3. `guard_meal_plan_update` 把 `fixed` 方案视为全字段只读，且状态流转表不含 `fixed → superseded`，会抛 `55000/23514`。
+- **状态**：已修（2026-12-04，迁移文件已补，待应用到运行库后复验）。
+- **修复**：
+  1. 新增幂等迁移 [database/71_方案取代与报告聚合去重_v1.2r8.sql](github仓库/database/71_方案取代与报告聚合去重_v1.2r8.sql)：补两列 + 自引用外键、状态枚举放行 `superseded`、守卫放行且仅放行 `fixed → superseded`（自动清空 `fixed_at`、补 `superseded_at`）、`app.recent_micro_balance` 按餐位去重（同口径于 `nutrition.py::_load_selected_window`）。
+  2. 登记 [database/migrations.manifest](github仓库/database/migrations.manifest)（`2026-12-04-plan-supersede`），`deploy/migrate.sh --check` 可发现遗漏。
+  3. 空库重建链路补上：[docker/initdb/59zzz_supersede.sh](github仓库/docker/initdb/59zzz_supersede.sh) 自动应用 71 号，`00_preflight.sh` 要求该文件在交付包内，`60_verify.sh` 断言 `superseded_at` 列存在。
+- **复验**：应用迁移后生成一份方案 → 固定 → 再生成同日期段方案 → 固定 → 点「替换」，应返回「已确认，方案已生效。已取代同期的旧方案。」；旧方案状态变 `superseded`、`fixed_at` 为空、`superseded_at`/`superseded_by_plan_id` 有值；周/月膳食报告不再重复累计。
+- **备注**：这是第二次「代码先用了列、迁移没入库」（前一次是 37 号 `is_executed`）。新增列 / 枚举 / 触发器行为时必须同时改 `database/` 与 `migrations.manifest`，并在空库重建里验证。
 
 ## BUG-084 · 「排明天的一日三餐」正文说明天、餐卡却是今天
 

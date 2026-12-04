@@ -1,6 +1,7 @@
 # 轻量迁移清单：migration_id|sql_file|check_sql|description
 # - check_sql 返回 t/1 表示已应用；migration_id 命中 audit.schema_migration 也视为已应用。
 # - 新增 schema 变更：SQL 放 database/，这里加一行，然后 bash deploy/migrate.sh --apply。
+2026-12-04-plan-supersede|71_方案取代与报告聚合去重_v1.2r8.sql|SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='app' AND table_name='meal_plan' AND column_name='superseded_at')|app.meal_plan.superseded_at / superseded_by_plan_id + 状态枚举 + 守卫放行 + 微量去重
 2026-12-02-user-accounts|68_用户账号.sql|SELECT to_regclass('app.user_account') IS NOT NULL|真实账号表 app.user_account
 2026-11-25-nutrition-tips|63_营养提示落库_v1.2r5.sql|SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='app' AND table_name='meal_plan' AND column_name='nutrition_tips')|app.meal_plan.nutrition_tips 列
 2026-11-19-pgvector|14_RAG向量化_v1.2r1.sql|SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='knowledge' AND table_name='knowledge_doc' AND column_name='embedding')|knowledge_doc.embedding / pgvector 结构
